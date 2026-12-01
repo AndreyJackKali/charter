@@ -16,15 +16,25 @@ test('geminiAllowance counts each call and refuses past the cap', () => {
   assert.equal(state.get().geminiCallsToday, 2);
 });
 
+/** A fetch that never answers. Like a real open socket, it keeps the event loop alive until its signal aborts. */
+const hanging =
+  (onAbort: (signal: AbortSignal) => unknown): typeof fetch =>
+  (_i, init) =>
+    new Promise((_r, reject) => {
+      const socket = setInterval(() => {}, 1_000);
+      init?.signal?.addEventListener('abort', () => {
+        clearInterval(socket);
+        reject(onAbort(init.signal!));
+      });
+    });
+
 test('timedFetch aborts a call that outlasts its limit', async () => {
-  const hang: typeof fetch = (_i, init) =>
-    new Promise((_r, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal!.reason)));
+  const hang = hanging((signal) => signal.reason);
   await assert.rejects(timedFetch(20, hang)('https://example.invalid'), (e: Error) => e.name === 'TimeoutError');
 });
 
 test('timedFetch keeps a caller signal', async () => {
-  const hang: typeof fetch = (_i, init) =>
-    new Promise((_r, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('aborted by caller'))));
+  const hang = hanging(() => new Error('aborted by caller'));
   const ac = new AbortController();
   const p = timedFetch(60_000, hang)('https://example.invalid', { signal: ac.signal });
   ac.abort();
