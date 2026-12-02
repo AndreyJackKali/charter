@@ -319,3 +319,5 @@ Code up to and including commit `8c2df51` was published under MIT, and copies of
 ## Contributing
 
 A contribution comes in under the license of the directory it changes. Keep a PR free of merge conflicts.
+
+The source is https://github.com/drew-dot-com/charter. A copy is kept on Tangled at https://tangled.org/dpiers1.tngl.sh/charter and follows GitHub every 10 minutes.
