@@ -1,6 +1,6 @@
 import { compose } from './compose.js';
 import { impliedSeen, detectEvents, STALE_EVENT_MS, type SocialEvent } from './events.js';
-import { buildFactSheet, outsideHoursPaid, type OfferLite } from './facts.js';
+import { buildFactSheet, outsideHoursPaid, outsideLeaseOrdinal, type OfferLite } from './facts.js';
 import type { ConfigFiles } from './files.js';
 import { countAttempt, hourlyAlertDue, MAX_ATTEMPTS, MAX_EVENT_POSTS_DAY, publish, tell } from './publish.js';
 import { handleMention, type LoopDeps } from './replies.js';
@@ -35,6 +35,20 @@ export function isoWeekKey(ms: number): string {
 }
 
 export { outsideHoursPaid };
+
+/** An opened lease is posted on its own only at every this-many-th lease, or when its renter opted in to be named. */
+export const OPEN_ROUND = 25;
+/** How many of the account's own posts the writer sees, and every candidate is compared with. */
+export const RECENT_POSTS = 20;
+
+/** The account's own posts, newest first, live and dry run alike, without the dry run prefix. */
+export function recentPosts(s: SocialState, n = RECENT_POSTS): string[] {
+  return s.log
+    .filter((r) => r.kind === 'post')
+    .map((r) => r.text.replace(/^dry run: /, ''))
+    .reverse()
+    .slice(0, n);
+}
 
 const excludedPayers = (deps: LoopDeps): ReadonlySet<string> => new Set([...deps.cfg.firstParty, ...deps.cfg.probes]);
 
@@ -181,6 +195,14 @@ export async function eventTick(deps: LoopDeps): Promise<void> {
         continue;
       }
     }
+    if (e.kind === 'renter_opened' && !files.optins.renters[e.payer.toLowerCase()]) {
+      // A single paid hour is mostly a crawler or a test: on its own it is news only at a round number.
+      const n = outsideLeaseOrdinal(src, excludePayers, e.leaseId);
+      if (n === 0 || n % OPEN_ROUND !== 0) {
+        markSeen(deps, e, now, 'folded: an opened lease, told in the daily and weekly posts');
+        continue;
+      }
+    }
     if (deps.state.get().postsToday >= MAX_EVENT_POSTS_DAY) {
       // Ruling R6: past the day's cap an event rolls into the weekly totals.
       markSeen(deps, e, now, 'cap: daily event posts used, rolls into the weekly summary');
@@ -197,9 +219,13 @@ export async function eventTick(deps: LoopDeps): Promise<void> {
       }
     }
     const facts = buildFactSheet({ event: e, src, offers, factsMd: files.factsMd, optins: files.optins, siteUrl: deps.cfg.siteUrl, now, excludePayers });
+    if (e.kind === 'renter_opened') {
+      const n = outsideLeaseOrdinal(src, excludePayers, e.leaseId);
+      if (n > 0) facts.facts.push({ id: 'event:ordinal', text: `This is lease number ${n} paid for by outside renters.` });
+    }
     const composed = await compose(
       { model: deps.model, writeModel: deps.cfg.gemini.modelWrite, checkModel: deps.cfg.gemini.modelCheck, files, siteHost: deps.cfg.siteUrl },
-      { facts, task: 'post', brief: briefFor(e) },
+      { facts, task: 'post', brief: briefFor(e), recent: recentPosts(deps.state.get()) },
     );
     if ('dropped' in composed) {
       // A refused Gemini call is not a verdict on the draft: the event waits for the next UTC day.
@@ -410,7 +436,7 @@ export async function weeklyTick(deps: LoopDeps): Promise<void> {
 
   const composed = await compose(
     { model: deps.model, writeModel: deps.cfg.gemini.modelWrite, checkModel: deps.cfg.gemini.modelCheck, files, siteHost: deps.cfg.siteUrl },
-    { facts, task: 'post', brief: SUMMARY_BRIEF },
+    { facts, task: 'post', brief: SUMMARY_BRIEF, recent: recentPosts(deps.state.get()) },
   );
   const key = `summary:${week}`;
   if ('dropped' in composed) {

@@ -876,7 +876,17 @@ no healthcheck. It reads the door's `data/` read-only, never sees the door's `se
 door's free `GET /v1/offers`. One process: the Telegram bot (always polling, the kill switch), the event loop
 (every 5 minutes), the mention loop (every 10 minutes) and the weekly loop (every 5 minutes, acts on
 Mondays: a report to Drew at 13:00 UTC, the summary post at 15:00 UTC; a week with no outside hours paid gets
-the report but no public summary). The loops start a minute after boot.
+the report but no public summary), and the daily loop (every 5 minutes, posts once a UTC day from 16:00 UTC).
+The loops start a minute after boot.
+
+**What it posts.** Events: a renter coming back for a second paid tick, a lease milestone, a grant, a new
+host. A lease that pays its first tick is posted on its own only when its renter opted in, or at every 25th
+outside lease; the rest are logged as `folded` and show up in the daily and weekly posts. The daily post takes
+the next line of `facts.md` in turn as its subject (blank lines skipped, wrapping around), plus yesterday's
+outside leases by kind when there were any; a draft that drops moves on to the next line. Every post's writer
+sees the account's last 20 posts, and a candidate whose word pairs overlap one of them by half or more (numbers
+read as one token) is dropped as a repeat. Mentions are labelled question, tenant, friendly or other: a
+friendly one (praise, thanks, a greeting, asking for nothing) gets one line of at most 140 characters and no link.
 
 **Files.** Under `/root/charter-social`, owned by uid 1000 (the image's `node` user), mode 700:
 

@@ -12,7 +12,8 @@ import { DEFAULT_BANNED, type ConfigFiles } from './files.js';
 import { SelfOptinStore } from './optin.js';
 import { readSources } from './sources.js';
 import type { LoopDeps } from './replies.js';
-import { eventTick, isoWeekKey, mentionTick, outsideHoursPaid, weeklyTick } from './loops.js';
+import { DAILY_HOUR, dailyTick, yesterdayFacts } from './daily.js';
+import { eventTick, isoWeekKey, mentionTick, OPEN_ROUND, outsideHoursPaid, recentPosts, weeklyTick } from './loops.js';
 
 const HOUR = 3_600_000;
 const NOW = Date.UTC(2026, 10, 24, 12); // Tuesday
@@ -423,6 +424,8 @@ test('weeklyTick posts one summary per ISO week and sends one report', async () 
 
   // Ruling R17: the next week needs outside hours of its own to get a summary.
   t.write({ leases: [lease({ ticksPaidByRenter: 12 }), lease({ leaseId: 'LF', payer: '0xfund', ticksPaidByRenter: 80 })] });
+  // The fake writer drafts the same text every week, which the repeat check would drop: forget the first one.
+  t.state.update((s) => void (s.log = s.log.filter((r) => r.kind !== 'post')));
   await at(Date.UTC(2026, 10, 30, 16));
   assert.equal(reports(), 2);
   assert.equal(t.x.posts.length, 2);
@@ -732,4 +735,172 @@ test('a transient writer failure on the weekly summary is tried again on the nex
   await at(Date.UTC(2026, 10, 23, 15, 10));
   assert.deepEqual(t.x.posts, [{ text: SUMMARY, replyTo: undefined }]);
   assert.equal(t.state.get().week.summaryPosted, true);
+});
+
+// Folding single opened leases
+
+const outsideLease = (n: number, o: Record<string, unknown> = {}) =>
+  lease({ leaseId: `O${String(n).padStart(3, '0')}`, payer: `0x${String(n).padStart(40, '0')}`, createdAt: NOW - 10 * HOUR + n, ...o });
+
+test('a single opened lease is folded: marked seen, no Gemini call, no post', async () => {
+  const t = setup({ leases: [outsideLease(1)] });
+  await eventTick(t.deps);
+  t.write({ leases: [outsideLease(1), outsideLease(2)] });
+  await eventTick(t.deps);
+  const s = t.state.get();
+  assert.equal(t.x.posts.length, 0);
+  assert.equal(t.model.prompts.length, 0);
+  assert.ok(s.seen.includes('opened:O002'));
+  assert.ok(s.log.some((r) => r.kind === 'skip' && r.text.startsWith('event opened:O002: folded')));
+});
+
+test('every OPEN_ROUND-th opened lease is posted, with its number as a fact', async () => {
+  const before = Array.from({ length: OPEN_ROUND - 1 }, (_, i) => outsideLease(i + 1));
+  const t = setup({ leases: before });
+  await eventTick(t.deps);
+  t.write({ leases: [...before, outsideLease(OPEN_ROUND)] });
+  await eventTick(t.deps);
+  assert.equal(t.x.posts.length, 1);
+  assert.ok(t.model.prompts.some((p) => p.includes(`This is lease number ${OPEN_ROUND} paid for by outside renters.`)));
+});
+
+test('an opened lease of an opted-in renter is posted', async () => {
+  const optedIn = (): ConfigFiles => ({ ...files(), optins: { renters: { [`0x${'7'.padStart(40, '0')}`]: { name: 'Bot Seven' } }, grants: {}, hosts: {} } });
+  const t = setup({ leases: [outsideLease(1)], files: optedIn });
+  await eventTick(t.deps);
+  t.write({ leases: [outsideLease(1), outsideLease(7)] });
+  await eventTick(t.deps);
+  assert.equal(t.x.posts.length, 1);
+});
+
+test('event posts show the writer the recent posts', async () => {
+  const t = setup({ leases: [lease()] });
+  await eventTick(t.deps);
+  t.state.update((s) => void s.log.push({ at: NOW - HOUR, kind: 'post', text: 'dry run: An older post.' }));
+  t.write({ leases: [lease({ ticksPaidByRenter: 2 })] });
+  await eventTick(t.deps);
+  assert.ok(t.model.prompts.some((p) => p.startsWith('Draft three') && p.includes('- An older post.')));
+});
+
+test('recentPosts lists own posts newest first without the dry run prefix', () => {
+  const t = setup({});
+  t.state.update((s) => {
+    s.log.push({ at: 1, kind: 'post', text: 'first' }, { at: 2, kind: 'reply', text: 'a reply' }, { at: 3, kind: 'post', text: 'dry run: second' });
+  });
+  assert.deepEqual(recentPosts(t.state.get()), ['second', 'first']);
+});
+
+// Friendly mentions
+
+test('a friendly mention gets a short reply', async () => {
+  const model: Model & { prompts: string[] } = {
+    prompts: [],
+    async json<T>(_m: string, prompt: string): Promise<T> {
+      this.prompts.push(prompt);
+      if (prompt.startsWith('Label the mention')) return { label: 'friendly' } as T;
+      if (prompt.startsWith('Draft three')) return { candidates: ['Noted. The lights stay on.'] } as T;
+      return { claims: [] } as T;
+    },
+  };
+  const t = setup({ model });
+  t.state.update((s) => {
+    s.mentionsInitialized = true;
+    s.mentionSinceId = '100';
+  });
+  t.x.setMentions({ mentions: [mention('200', { text: '@charterbox this is great' })], newestId: '200' });
+  await mentionTick(t.deps);
+  assert.deepEqual(t.x.posts, [{ text: 'Noted. The lights stay on.', replyTo: '200' }]);
+});
+
+// The daily post
+
+const FACTS_MD = 'Charter rents a Linux machine by the hour.\n\nA home keeps its disk for 7 days.\n';
+const withFacts = (): ConfigFiles => ({ ...files(), factsMd: FACTS_MD });
+
+function dailyModel(texts: string[]): Model & { prompts: string[] } {
+  let n = 0;
+  return {
+    prompts: [],
+    async json<T>(_m: string, prompt: string): Promise<T> {
+      this.prompts.push(prompt);
+      if (prompt.startsWith('Draft three')) return { candidates: [texts[n++ % texts.length]] } as T;
+      return { claims: [{ claim: 'it', factId: 'facts.md:1' }] } as T;
+    },
+  };
+}
+
+test('dailyTick waits for DAILY_HOUR, posts once a day, and rotates through facts.md lines', async () => {
+  const model = dailyModel(['I rent machines by the hour.', 'A home disk outlives its lease by a week.', 'Rent by the hour, still.']);
+  const t = setup({ model, files: withFacts });
+  const at = async (ms: number) => {
+    t.clock.now = ms;
+    t.beat();
+    await dailyTick(t.deps);
+  };
+  await at(Date.UTC(2026, 10, 24, DAILY_HOUR - 1, 55));
+  assert.equal(model.prompts.length, 0);
+  await at(Date.UTC(2026, 10, 24, DAILY_HOUR, 0));
+  await at(Date.UTC(2026, 10, 24, DAILY_HOUR, 5));
+  assert.deepEqual(t.x.posts.map((p) => p.text), ['I rent machines by the hour.']);
+  assert.ok(model.prompts[0]!.includes('the fact with id "facts.md:1"'));
+  await at(Date.UTC(2026, 10, 25, DAILY_HOUR, 0));
+  assert.equal(t.x.posts.length, 2);
+  assert.ok(model.prompts.some((p) => p.includes('the fact with id "facts.md:3"')), 'blank lines are not topics');
+  await at(Date.UTC(2026, 10, 26, DAILY_HOUR, 0));
+  const drafts = model.prompts.filter((p) => p.startsWith('Draft three'));
+  assert.equal(drafts.length, 3);
+  assert.ok(drafts[2]!.includes('the fact with id "facts.md:1"'), 'the topics wrap around');
+  assert.equal(t.state.get().daily.topic, 3);
+  assert.equal(t.state.get().postsToday, 0, 'the daily post does not use the event cap');
+});
+
+test('a dropped daily post moves on to the next topic and tells Drew', async () => {
+  const model = dailyModel(['I rent machines by the hour.']);
+  const t = setup({ model, files: withFacts });
+  t.state.update((s) => void s.log.push({ at: NOW - HOUR, kind: 'post', text: 'I rent machines by the hour.' }));
+  t.clock.now = Date.UTC(2026, 10, 24, DAILY_HOUR);
+  t.beat();
+  await dailyTick(t.deps);
+  assert.equal(t.x.posts.length, 0);
+  assert.ok(t.tg.sent.some((m) => m.startsWith('daily post dropped') && m.includes('repeat')));
+  const s = t.state.get();
+  assert.equal(s.daily.day, '2026-11-24');
+  assert.equal(s.daily.topic, 1);
+});
+
+test('a paused daily tick spends no Gemini call and posts later the same day', async () => {
+  const model = dailyModel(['I rent machines by the hour.']);
+  const t = setup({ model, files: withFacts });
+  t.state.update((s) => void (s.paused = true));
+  t.clock.now = Date.UTC(2026, 10, 24, DAILY_HOUR);
+  t.beat();
+  await dailyTick(t.deps);
+  assert.equal(model.prompts.length, 0);
+  t.state.update((s) => void (s.paused = false));
+  await dailyTick(t.deps);
+  assert.equal(t.x.posts.length, 1);
+});
+
+test('yesterdayFacts counts only outside leases opened on the UTC day before, by kind', () => {
+  const now = Date.UTC(2026, 10, 24, 16);
+  const y = Date.UTC(2026, 10, 23, 9);
+  const src = {
+    leases: [
+      lease({ leaseId: 'A', createdAt: y, image: 'charter-job-python' }),
+      lease({ leaseId: 'B', createdAt: y, image: 'charter-job-python' }),
+      lease({ leaseId: 'C', createdAt: y, image: 'charter-home', homeId: 'h' }),
+      lease({ leaseId: 'D', createdAt: y, payer: '0xfund' }),
+      lease({ leaseId: 'E', createdAt: now - HOUR }),
+      lease({ leaseId: 'F', createdAt: y, ticksPaidByRenter: 0 }),
+    ],
+    grants: [],
+    hosts: [],
+    tickTxs: [],
+    optinCodes: [],
+  } as unknown as Parameters<typeof yesterdayFacts>[0];
+  assert.deepEqual(yesterdayFacts(src, new Set(['0xfund']), now), [
+    { id: 'yesterday:leases', text: 'Yesterday (2026-11-23 UTC) outside renters opened 3 leases.' },
+    { id: 'yesterday:kinds', text: "Of yesterday's leases: 2 Python jobs, 1 home." },
+  ]);
+  assert.deepEqual(yesterdayFacts({ ...src, leases: [] }, new Set(), now), []);
 });

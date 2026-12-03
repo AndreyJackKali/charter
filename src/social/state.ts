@@ -31,6 +31,8 @@ export interface SocialState {
    * a lead, so nobody is pitched twice (the last 2000). The two counters belong to `day`.
    */
   leads: { lastRunAt?: number; cursors: Record<string, string>; authors: string[]; sentToday: number; readsToday: number };
+  /** The daily post. `day`: the last UTC day it posted or gave up. `topic`: how many topics it has used, so the next is `topic` modulo the topic count. */
+  daily: { day: string; topic: number };
   /** The last 500 rows. */
   log: LogRow[];
 }
@@ -59,6 +61,7 @@ function fresh(day: string): SocialState {
     alertedAt: {},
     week: { key: '', hoursPaidAtStart: 0, summaryPosted: false, reportSent: false },
     leads: { cursors: {}, authors: [], sentToday: 0, readsToday: 0 },
+    daily: { day: '', topic: 0 },
     log: [],
   };
 }
@@ -164,6 +167,8 @@ function checked(raw: Record<string, unknown>, day: string): SocialState {
     readsToday: isNum(l.readsToday) ? l.readsToday : 0,
   };
   if (isNum(l.lastRunAt)) leads.lastRunAt = l.lastRunAt;
+  const dy = isObj(raw.daily) ? raw.daily : {};
+  const daily = { day: typeof dy.day === 'string' ? dy.day : d.daily.day, topic: isNum(dy.topic) ? dy.topic : d.daily.topic };
   const s: SocialState = {
     initialized: typeof raw.initialized === 'boolean' ? raw.initialized : d.initialized,
     seen: isStrs(raw.seen) ? raw.seen : d.seen,
@@ -183,6 +188,7 @@ function checked(raw: Record<string, unknown>, day: string): SocialState {
     alertedAt: isNumMap(raw.alertedAt) ? raw.alertedAt : d.alertedAt,
     week,
     leads,
+    daily,
     log: Array.isArray(raw.log) && raw.log.every(isLogRow) ? raw.log : d.log,
   };
   if (typeof raw.mentionSinceId === 'string') s.mentionSinceId = raw.mentionSinceId;

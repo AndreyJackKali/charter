@@ -75,6 +75,15 @@ export function outsideLeasesPaid(src: Sources, excluded: ReadonlySet<string>): 
   return src.leases.filter((l) => l.payer && !excluded.has(l.payer.toLowerCase()) && !grantLeases.has(l.leaseId) && Number(l.ticksPaidByRenter) > 0).length;
 }
 
+/** A lease's place (1-based) among the leases outside renters paid for, oldest first; 0 when it is not one. */
+export function outsideLeaseOrdinal(src: Sources, excluded: ReadonlySet<string>, leaseId: string): number {
+  const grantLeases = new Set(src.grants.map((g) => g.leaseId).filter((x): x is string => !!x));
+  const paid = src.leases
+    .filter((l) => l.payer && !excluded.has(l.payer.toLowerCase()) && !grantLeases.has(l.leaseId) && Number(l.ticksPaidByRenter) > 0)
+    .sort((x, y) => x.createdAt - y.createdAt || (x.leaseId < y.leaseId ? -1 : 1));
+  return paid.findIndex((l) => l.leaseId === leaseId) + 1;
+}
+
 /**
  * Everything the writer may state. No wallet address, unopted name, pitch name or host url is ever put in a fact.
  * `excludePayers` is required (lowercased wallets; Task 10 passes firstParty union probes). Those payers are left out of

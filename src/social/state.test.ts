@@ -152,3 +152,13 @@ test('mentionsInitialized: a wrong type falls back, and a file from before the f
   writeFileSync(f, JSON.stringify({ mentionsInitialized: false, mentionSinceId: '55', day: '2026-11-24' }));
   assert.equal(new StateStore(f, () => D1).get().mentionsInitialized, false);
 });
+
+test('daily defaults when absent and keeps a stored value', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'social-state-daily-'));
+  const file = join(dir, 'state.json');
+  writeFileSync(file, JSON.stringify({ initialized: true }));
+  const st = new StateStore(file, () => Date.UTC(2026, 10, 24));
+  assert.deepEqual(st.get().daily, { day: '', topic: 0 });
+  st.update((s) => void (s.daily = { day: '2026-11-24', topic: 4 }));
+  assert.deepEqual(st.get().daily, { day: '2026-11-24', topic: 4 });
+});

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { compose, classify, VOICE, type MentionInput } from './compose.js';
+import { compose, classify, repeats, similarity, VOICE, type MentionInput } from './compose.js';
 import { GeminiCapError, type Model } from './model.js';
 import type { FactSheet } from './facts.js';
 import type { ConfigFiles } from './files.js';
@@ -237,4 +237,50 @@ test('classify reports a Gemini cap through its note callback', async () => {
   const r = await classify(fake({ label: new GeminiCapError() }), 'gemini-check', { text: 'hi', authorHandle: 'bob' }, facts, (n) => notes.push(n));
   assert.equal(r, 'other');
   assert.ok(notes.some((n) => n.includes('gemini cap')));
+});
+
+// Repeats and friendly replies
+
+test('similarity reads numbers as one token, so a post that only bumps a count is a repeat', () => {
+  const a = 'A renter opened a lease and paid for 1 hour. Leases paid for by outside renters so far: 20.';
+  const b = 'A renter opened a lease and paid for 1 hour. Leases paid for by outside renters so far: 21.';
+  assert.equal(similarity(a, b), 1);
+  assert.ok(repeats(b, ['Something else entirely.', a]));
+  assert.equal(repeats('A home keeps its disk for 7 days after the lease closes.', [a]), undefined);
+});
+
+test('compose drops a candidate that repeats a recent post and shows the writer the recent posts', async () => {
+  const recent = ['Leases running now: 2. Rent is current.'];
+  const m = fake({ write: { candidates: ['Leases running now: 2. Rent is current.', 'Two leases run tonight.'] }, check: sourced });
+  const res = await compose(deps(m), { ...post, recent });
+  assert.deepEqual(res, { text: 'Two leases run tonight.' });
+  assert.ok(m.calls[0]!.prompt.includes('Recent posts from this account'));
+  assert.ok(m.calls[0]!.prompt.includes(`- ${recent[0]}`));
+  assert.equal(checks(m).length, 1, 'the repeat never reaches the checker');
+});
+
+const friendlyReply = { facts, task: 'reply' as const, brief: 'Nod back.', mention: { text: 'love this', authorHandle: 'fan' }, friendly: true };
+
+test('a friendly reply may make no claim, but a plain reply may not', async () => {
+  const m = fake({ write: { candidates: ['Noted. The door stays open.'] }, check: { claims: [] } });
+  assert.deepEqual(await compose(deps(m), friendlyReply), { text: 'Noted. The door stays open.' });
+  const m2 = fake({ write: { candidates: ['Noted. The door stays open.'] }, check: { claims: [] } });
+  const res = await compose(deps(m2), { ...friendlyReply, friendly: false });
+  assert.ok('dropped' in res && res.dropped[0]!.includes('no claims listed'));
+});
+
+test('a friendly reply with a link or over the length limit is dropped', async () => {
+  const long = 'Noted. '.repeat(30).trim();
+  const m = fake({ write: { candidates: ['See https://charter.example', long] }, check: { claims: [] } });
+  const res = await compose(deps(m), friendlyReply);
+  assert.ok('dropped' in res);
+  assert.equal(res.dropped.length, 2);
+  assert.ok(res.dropped.every((r) => r.includes('friendly') || r.includes('lint')));
+  assert.equal(checks(m).length, 0);
+});
+
+test('classify returns friendly', async () => {
+  const m = fake({ label: { label: 'friendly' } });
+  assert.equal(await classify(m, 'gemini-check', { text: 'nice work', authorHandle: 'a' }, facts), 'friendly');
+  assert.ok(m.calls[0]!.system!.includes('- friendly:'));
 });

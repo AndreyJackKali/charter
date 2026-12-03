@@ -14,8 +14,8 @@ export interface PublishDeps {
 }
 
 export interface PublishItem {
-  kind: 'event' | 'summary' | 'reply';
-  /** Event id, summary key or `reply:<mention id>`: the key failed attempts are counted under. */
+  kind: 'event' | 'summary' | 'daily' | 'reply';
+  /** Event id, summary key, daily key or `reply:<mention id>`: the key failed attempts are counted under. */
   key: string;
   text: string;
   /** Reply only: the post replied to. */
