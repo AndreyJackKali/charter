@@ -497,6 +497,8 @@ plain SSH in at the host's public address (`access.ssh`; an onion is optional). 
 
 A reload of Charter's anon (a new home's first publish, or a home's retire) resets every onion's circuits, so a tenant with an open SSH session on another home may have to reconnect, and a client whose Anyone circuit went stale needs a minute or two before the onion answers again.
 
+**Exit guard.** `deploy/host/charter-exit-guard.sh` (hel1, a user timer every 5 minutes as `charter`) asks `https://generativelanguage.googleapis.com/v1beta/models` with a bogus `x-goog-api-key` through charter-anon's loopback SOCKS port, `127.0.0.1:9152`. JSON back (a 400 "API key not valid") is `ok`. Google's HTML error page (403 "Error 403 (Forbidden)!!1", or a 429) means Google refuses the exit: it asks once more on the same circuit, and if that is the page too it reloads charter-anon (SIGHUP to the pid in anon's PidFile once it has checked the pid is anon, the same signal charter-host sends and `systemctl reload charter-anon` sends; no sudo), at most once every 30 minutes (`EXIT_GUARD_RELOAD_MINUTES`), then asks again. Each reload is one line in `~/.local/state/charter-ops/exit-guard.log`. A reload that clears it sends nothing; a block seen 3 runs in a row (`EXIT_GUARD_ALERT_RUNS`) sends one alert under `anon-exit`, and Google answering again sends one "recovered". No answer at all (a timeout, a SOCKS error) is `unknown` and changes nothing. Run by hand: `charter-exit-guard.sh` prints one line and changes nothing; `--act` is the timer's mode. Why: on 2026-12-03 every Gemini call from a hel1 home got Google's HTML 403 even with a bogus key, because the exit was 212.232.18.219; Hermes called it a rejected sign-in, and a reload fixed it at once. What it cannot see: the probe has its own SOCKS username and listener, so anon never puts it on a home's circuit. It is a stand-in home drawing from the same exits, so it catches a block on a share of the exits, not one home's unlucky circuit; a home's circuit takes new streams for 10 minutes (`MaxCircuitDirtiness`), and a connection already open keeps its exit after a reload until it reconnects. An agent that retries a call on Google's HTML 403 covers the rest. Why not `ExcludeExitNodes`: it names a relay by fingerprint or listed address, and the address Google sees is not listed (212.232.18.219 was no relay's address in hel1's consensus on 2026-12-03), while `ControlPort 0` leaves no way to ask which relay a circuit used. Why not a stream isolation flag: it changes which streams share a circuit, not which exit a circuit takes. Test: `bash deploy/host/charter-exit-guard.test.sh` (fakes and a local stand-in for Google; Linux or macOS).
+
 The `charter-host` unit's `PATH` must include `/usr/sbin`, where `mkfs.ext4` for home disks lives; without it every home open answers `boot_failed` (the first deploy's failure), and the host log now says why.
 
 **Opening or renewing from Edison's node (the `toon` VM, TOON era).** A paying `charter` command there needs the bridge env
@@ -540,6 +542,9 @@ installs:
 - With `ANON_BIN` set only (hel1): a user drop-in,
   `~/.config/systemd/user/charter-socks.service.d/upstream.conf`, setting
   `CHARTER_SOCKS_UPSTREAM=127.0.0.1:9152` (see "Job egress" below). toon2's path writes none.
+- With `ANON_BIN` set only (hel1): the exit guard, `~/.local/bin/charter-exit-guard.sh` with its
+  user `.service` and `.timer`, enabled (see "Exit guard" above), and `charter-alert.sh` in
+  `~/.local/bin/` when there is none there yet.
 
 **Do not rerun install-home.sh on toon2.** The current anonrc adds `127.0.0.1:9152`, so a rerun
 restarts charter-anon (every home's egress drops for a moment) and opens 9152 in the VM, which Lima
