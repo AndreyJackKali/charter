@@ -144,6 +144,22 @@ if [ -n "${ANON_BIN:-}" ]; then
       && systemctl --user -M "$user@" try-restart charter-socks.service 2>/dev/null \
       || echo "install-home: as $user, run: systemctl --user daemon-reload && systemctl --user try-restart charter-socks.service"
   fi
+
+  # The exit guard (charter-exit-guard.sh): every 5 minutes it asks Google through 127.0.0.1:9152
+  # and reloads charter-anon when Google answers with its HTML error page. A user timer, as the
+  # user that owns anon, so its reload needs no sudo. charter-alert.sh is copied only when there
+  # is none, so a host's own copy is never replaced.
+  units="$home/.config/systemd/user"
+  as_user mkdir -p "$units"
+  put "$here/charter-exit-guard.sh" "$home/.local/bin/charter-exit-guard.sh" 0755 "$user:$group"
+  put "$here/charter-exit-guard.service" "$units/charter-exit-guard.service" 0644 "$user:$group"
+  put "$here/charter-exit-guard.timer" "$units/charter-exit-guard.timer" 0644 "$user:$group"
+  if [ ! -e "$home/.local/bin/charter-alert.sh" ] && [ -f "$here/../ops/charter-alert.sh" ]; then
+    put "$here/../ops/charter-alert.sh" "$home/.local/bin/charter-alert.sh" 0755 "$user:$group"
+  fi
+  systemctl --user -M "$user@" daemon-reload 2>/dev/null \
+    && systemctl --user -M "$user@" enable --now charter-exit-guard.timer 2>/dev/null \
+    || echo "install-home: as $user, run: systemctl --user daemon-reload && systemctl --user enable --now charter-exit-guard.timer"
 fi
 
 echo
@@ -163,4 +179,6 @@ if [ -n "${JOB_DNS_ADDR:-}" ]; then
 fi
 if [ -n "${ANON_BIN:-}" ]; then
   echo "  systemctl --user cat charter-socks.service   # as $user: the drop-in sets CHARTER_SOCKS_UPSTREAM=127.0.0.1:9152"
+  echo "  ~/.local/bin/charter-exit-guard.sh           # as $user: ok anon-exit ... 400 application/json (changes nothing)"
+  echo "  systemctl --user list-timers charter-exit-guard.timer   # as $user: every 5 minutes"
 fi

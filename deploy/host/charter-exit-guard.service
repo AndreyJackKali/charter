@@ -1,0 +1,12 @@
+# systemd --user unit on the host (hel1), as the host user that runs charter-anon.
+# Installed by install-home.sh when ANON_BIN is given (the hel1 path). By hand: copy this and
+# charter-exit-guard.timer to ~/.config/systemd/user/, copy deploy/host/charter-exit-guard.sh and
+# deploy/ops/charter-alert.sh to ~/.local/bin/ (mode 755), have ~/.config/charter/ops.env
+# (deploy/host/ops.env.example), then
+#   systemctl --user daemon-reload && systemctl --user enable --now charter-exit-guard.timer
+[Unit]
+Description=Charter exit guard: reload charter-anon when Google refuses its exit
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/charter-exit-guard.sh --act
