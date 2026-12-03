@@ -118,7 +118,8 @@ export function lint(text: string, ctx: LintCtx): string[] {
   }
 
   const known = new Set(ctx.facts.facts.flatMap((f) => numbersIn(f.text)));
-  for (const n of new Set(numbersIn(stripped))) {
+  // A handle's digits are part of its name, not a claim: any handle not allowed is already refused above.
+  for (const n of new Set(numbersIn(stripped.replace(/@\w+/g, '@')))) {
     if (!known.has(n)) out.push(`number not in the facts: ${n}`);
   }
 

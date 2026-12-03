@@ -50,10 +50,20 @@ export function yesterdayFacts(src: Sources, excluded: ReadonlySet<string>, now:
 }
 
 function briefFor(topic: string | undefined, hasYesterday: boolean): string {
-  const parts = ['Daily post. Write one post that reads as new next to the recent posts: a different opening and a different angle.'];
-  if (topic) parts.push(`Its subject is the fact with id "${topic}": say it plainly, in your own words, as the box that does it.`);
-  if (hasYesterday) parts.push(topic ? 'You may add one number from the facts whose id starts with "yesterday:" when it fits.' : 'Its subject is what happened yesterday: the facts whose id starts with "yesterday:".');
-  parts.push('Name no renter, grantee or host. At most one link, and only when it points the reader somewhere useful for this subject.');
+  const parts = ['Daily post.'];
+  if (topic) {
+    parts.push(
+      `Its subject is the fact with id "${topic}". Do not restate that fact line. Pick the one detail in it that matters most to someone running an AI agent, and say it the way the box itself would, in one or two short sentences.`,
+    );
+    if (hasYesterday) parts.push('You may also use one number from the facts whose id starts with "yesterday:", only if it fits the subject; otherwise leave it out.');
+  } else {
+    parts.push('Its subject is what happened yesterday: the facts whose id starts with "yesterday:".');
+  }
+  parts.push(
+    'Open differently from every recent post, and take a different angle.',
+    'No link unless the subject is a page to visit, and then only the link that fact names.',
+    'Name no renter, grantee or host.',
+  );
   return parts.join(' ');
 }
 

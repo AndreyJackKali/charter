@@ -113,7 +113,7 @@ function receiptEvent(m: Mention, src: Sources, optins: Optins, excluded: Readon
 const BRIEF = {
   question: 'Answer the question in the mention, using only the facts. Say less rather than more. If the facts do not answer it, return no candidates.',
   tenant: 'The author is a Charter tenant who opted in to be named, posting about their home. Reply briefly and calmly, using only the facts. If the facts give nothing to say, return no candidates.',
-  friendly: 'The author said something friendly about Charter and asked for nothing. Answer with one short, dry line, the way a calm landlord nods back.',
+  friendly: 'The author said something friendly about Charter and asked for nothing. Answer with one short, dry line, the way a calm landlord nods back. Do not pitch or explain Charter; a line with no fact in it is best.',
 };
 
 function log(deps: LoopDeps, row: LogRow): void {

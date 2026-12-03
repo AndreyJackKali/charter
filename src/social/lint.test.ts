@@ -205,3 +205,8 @@ test('fails closed on empty output', () => {
   rej('', 'empty text');
   rej('   ', 'empty text');
 });
+
+test('digits inside a handle are not numbers', () => {
+  assert.deepEqual(run('@tester2 Morning.', { replyToHandle: 'tester2' }), []);
+  assert.ok(run('@tester2 Morning, 99 times.', { replyToHandle: 'tester2' }).some((p) => p.includes('number not in the facts: 99')));
+});
