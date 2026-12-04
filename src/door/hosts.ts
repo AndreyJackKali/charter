@@ -20,6 +20,13 @@ export const MAX_HOST_URL_CHARS = 2048;
 /** One host is never probed twice inside this window. */
 export const PROBE_EVERY_MS = 86_400_000;
 
+/**
+ * A host hidden by one failed probe is probed again this soon, once: a single failure is often the door's own
+ * (a deposit that did not land), and a hidden host may be the only one. A second failure in a row waits out
+ * PROBE_EVERY_MS, so an outage still takes days to drop a host.
+ */
+export const PROBE_RETRY_MS = 30 * 60_000;
+
 /** Probe failures in a row that drop a host. */
 export const DROP_AFTER_FAILED_PROBES = 3;
 
@@ -344,13 +351,15 @@ export class HostRegistry {
   }
 
   /**
-   * Host ids to probe now, in order. No host is probed twice inside PROBE_EVERY_MS. Listed and hidden hosts
+   * Host ids to probe now, in order. No host is probed twice inside PROBE_EVERY_MS, except the one quick retry
+   * (PROBE_RETRY_MS) after a first failed probe. Listed and hidden hosts
    * come due daily, the longest unprobed first. First probes (`probing`) follow, oldest registration first,
    * at most `perDay` a UTC day: the rest wait.
    */
   dueProbes(now: number, firstProbesToday: number, perDay: number): string[] {
     this.refreshDrops();
-    const ready = (r: HostRecord): boolean => r.probes.lastAt === undefined || now - r.probes.lastAt >= PROBE_EVERY_MS;
+    const wait = (r: HostRecord): number => (r.state === 'hidden' && r.probes.consecutiveFailed === 1 ? PROBE_RETRY_MS : PROBE_EVERY_MS);
+    const ready = (r: HostRecord): boolean => r.probes.lastAt === undefined || now - r.probes.lastAt >= wait(r);
     const hosts = [...this.hosts.values()].filter(ready);
     const again = hosts
       .filter((r) => r.state === 'listed' || r.state === 'hidden')

@@ -22,7 +22,7 @@ if [ -r "$ENV_FILE" ]; then
     [ -z "${!k+x}" ] && export "$k=$v"
   done < "$ENV_FILE"
 fi
-DOOR="${CHARTER_DOOR_URL:-https://charter.167-233-221-236.sslip.io}"
+DOOR="${CHARTER_DOOR_URL:-https://charterhome.dev}"
 OFFER_MIN_MINUTES="${OFFER_MIN_MINUTES:-5}"
 alert=0; [ "${1:-}" = "--alert" ] && alert=1
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -39,7 +39,13 @@ if [ -z "$reason" ]; then
   code="$(fetch /v1/offers)"
   if [ "$code" != 200 ]; then reason="GET /v1/offers answered $code"
   elif ! n=$(jq -er 'if type=="array" then length else error("not an array") end' "$body" 2>/dev/null); then reason="GET /v1/offers is not a JSON array"
-  elif [ "$n" = 0 ]; then reason="no machines listed (offers empty): the host's relay offer is gone, is the Air up?"
+  elif [ "$n" = 0 ]; then
+    # Name each host's state, so the alert says whether the door hid it (a failed probe) or it stopped answering.
+    hosts="unknown"
+    if [ "$(fetch /v1/hosts)" = 200 ]; then
+      hosts="$(jq -r 'if length == 0 then "none registered" else [.[] | "\(.url | sub("^https://"; "")) \(.state)" + (if .record.lastProbeFailedAt then ", probe failed \(.record.lastProbeFailedAt / 1000 | floor | strftime("%H:%MZ"))" else "" end)] | join("; ") end' "$body" 2>/dev/null)" || hosts="unreadable"
+    fi
+    reason="no machines listed (offers empty). Hosts: $hosts"
   else
     now_ms=$(( $(date +%s) * 1000 ))
     exp=$(jq -r '[.[] | .expiresAt] | max' "$body")

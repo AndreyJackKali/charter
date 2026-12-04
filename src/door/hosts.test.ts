@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import type { ChannelConfig } from '@x402/evm';
 import type { Offer } from '../types.js';
 import type { ChannelChain, DoorChannel } from './channel-chain.js';
-import { capitalAllocator, hostFundingWaiting, HostRegistry, hostIdOf, isProven, leasesTicking, publicRecord, rankOffers, reapChannels, startChannelReaper, successRate } from './hosts.js';
+import { capitalAllocator, PROBE_RETRY_MS, hostFundingWaiting, HostRegistry, hostIdOf, isProven, leasesTicking, publicRecord, rankOffers, reapChannels, startChannelReaper, successRate } from './hosts.js';
 import { snapshotOffer, type DoorLease } from './ledger.js';
 
 const DAY = 86_400_000;
@@ -100,12 +100,37 @@ test('dueProbes never probes one host twice inside 24 h, and re-probes listed an
   const hidden = add(reg, 'hidden');
   const dropped = add(reg, 'dropped');
   reg.probeResult(listed, true, T0);
+  // Two failures in a row: the quick retry is spent, so the daily rule holds.
+  reg.probeResult(hidden, false, T0 - PROBE_RETRY_MS);
   reg.probeResult(hidden, false, T0);
   for (let i = 0; i < 3; i++) reg.probeResult(dropped, false, T0 - 3 * DAY + i);
   assert.deepEqual(reg.dueProbes(T0 + DAY - 1, 0, 10), []);
   assert.deepEqual(new Set(reg.dueProbes(T0 + DAY, 0, 10)), new Set([listed, hidden]));
   // Re-probes are not first probes: perDay does not hold them back.
   assert.deepEqual(new Set(reg.dueProbes(T0 + DAY, 10, 10)), new Set([listed, hidden]));
+});
+
+test('a host hidden by one failed probe is probed again after PROBE_RETRY_MS, once', () => {
+  const { reg } = registry();
+  const id = add(reg, 'a');
+  reg.probeResult(id, true, T0 - DAY);
+  reg.probeResult(id, false, T0);
+  assert.equal(reg.get(id)!.state, 'hidden');
+  assert.deepEqual(reg.dueProbes(T0 + PROBE_RETRY_MS - 1, 0, 10), []);
+  assert.deepEqual(reg.dueProbes(T0 + PROBE_RETRY_MS, 0, 10), [id]);
+  // The retry passes: listed again, back on the daily rule.
+  reg.probeResult(id, true, T0 + PROBE_RETRY_MS);
+  assert.equal(reg.get(id)!.state, 'listed');
+  assert.deepEqual(reg.dueProbes(T0 + 2 * PROBE_RETRY_MS, 0, 10), []);
+});
+
+test('a failed quick retry waits out 24 h, so an outage still takes three days to drop a host', () => {
+  const { reg } = registry();
+  const id = add(reg, 'a');
+  reg.probeResult(id, false, T0);
+  reg.probeResult(id, false, T0 + PROBE_RETRY_MS);
+  assert.deepEqual(reg.dueProbes(T0 + 2 * PROBE_RETRY_MS, 0, 10), []);
+  assert.deepEqual(reg.dueProbes(T0 + PROBE_RETRY_MS + DAY, 0, 10), [id]);
 });
 
 test('a re-registered dropped host waits out 24 h from its last probe', () => {
