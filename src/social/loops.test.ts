@@ -881,6 +881,23 @@ test('a paused daily tick spends no Gemini call and posts later the same day', a
   assert.equal(t.x.posts.length, 1);
 });
 
+test('a daily tick with offers down tells Drew once an hour, not on every tick', async () => {
+  const t = setup({ files: withFacts });
+  const down = { ...t.deps, offers: async () => { throw new Error('GET /v1/offers answered 500'); } };
+  const at = async (ms: number) => {
+    t.clock.now = ms;
+    t.beat();
+    await dailyTick(down);
+  };
+  await at(Date.UTC(2026, 10, 24, DAILY_HOUR, 0));
+  await at(Date.UTC(2026, 10, 24, DAILY_HOUR, 5));
+  await at(Date.UTC(2026, 10, 24, DAILY_HOUR, 10));
+  assert.equal(t.tg.sent.length, 1);
+  assert.ok(t.tg.sent[0]!.startsWith('daily post waits: no offers:'));
+  await at(Date.UTC(2026, 10, 24, DAILY_HOUR + 1, 5));
+  assert.equal(t.tg.sent.length, 2, 'the alert repeats once an hour while offers stay down');
+});
+
 test('yesterdayFacts counts only outside leases opened on the UTC day before, by kind', () => {
   const now = Date.UTC(2026, 10, 24, 16);
   const y = Date.UTC(2026, 10, 23, 9);

@@ -1,6 +1,6 @@
 import { compose } from './compose.js';
 import { buildFactSheet, type Fact, type OfferLite } from './facts.js';
-import { blocked, loadFiles, recentPosts } from './loops.js';
+import { alertHourly, blocked, loadFiles, recentPosts } from './loops.js';
 import { countAttempt, MAX_ATTEMPTS, publish, tell } from './publish.js';
 import type { LoopDeps } from './replies.js';
 import type { Sources } from './sources.js';
@@ -96,7 +96,7 @@ export async function dailyTick(deps: LoopDeps): Promise<void> {
   try {
     offers = await deps.offers();
   } catch (e) {
-    await tell(deps.tg, `daily post waits: no offers: ${msg(e)}`);
+    await alertHourly(deps, 'daily_offers', `daily post waits: no offers: ${msg(e)}`, now);
     return;
   }
   const excluded = new Set([...deps.cfg.firstParty, ...deps.cfg.probes]);
