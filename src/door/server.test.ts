@@ -2001,6 +2001,29 @@ test('a voucher on a channel whose payer asked to withdraw is 409 channel_withdr
   }
 });
 
+test('tickGuard releases ticking when withdrawing() rejects so subsequent ticks are not stuck at 409 busy', async () => {
+  let failOnce = true;
+  const d = await start(fakeHost(), {
+    withdrawing: async () => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('disk_io_error');
+      }
+      return false;
+    },
+  });
+  try {
+    await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+    const first = await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'payment-signature': voucher('0xab', '5000') });
+    assert.equal(first.status, 500);
+    // Lease must not be wedged in `ticking` (409 busy): retry succeeds.
+    const retry = await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'payment-signature': voucher('0xab', '5000') });
+    assert.equal(retry.status, 200);
+  } finally {
+    d.close();
+  }
+});
+
 test('GET /v1/offers carries the leases served per host, and GET /v1/recent lists paid leases newest first with a short id', async () => {
   const host = fakeHost();
   const d = await start(host);

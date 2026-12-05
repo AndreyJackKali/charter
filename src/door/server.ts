@@ -852,7 +852,15 @@ export function doorApp(deps: DoorDeps): express.Express {
     if (payment === undefined) return;
     ticking.add(id);
     // The one check that reads a file comes after the claim on the lease, which `ticking` holds meanwhile.
-    if (payment !== 'none' && payment.kind === 'batch' && (await withdrawing(payment.channelId))) {
+    let withdrawn = false;
+    try {
+      withdrawn = payment !== 'none' && payment.kind === 'batch' && (await withdrawing(payment.channelId));
+    } catch (e) {
+      // An unreadable channel record must not leave this lease stuck at 409 busy.
+      ticking.delete(id);
+      throw e;
+    }
+    if (withdrawn) {
       ticking.delete(id);
       return void res.status(409).json({ error: 'channel_withdrawing' });
     }
