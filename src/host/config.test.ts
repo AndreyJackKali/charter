@@ -112,6 +112,9 @@ test('a host with homes needs the anon paths and advertises its terms', () => {
   }
   assert.throws(() => loadConfig({ ...HOME_ENV, CHARTER_HOME_GATEWAY: 'gw.local' }), /CHARTER_HOME_GATEWAY/);
   assert.throws(() => loadConfig({ ...HOME_ENV, CHARTER_HOME_SOCKS_PORT: '0' }), /CHARTER_HOME_SOCKS_PORT/);
+  assert.throws(() => loadConfig({ ...HOME_ENV, CHARTER_HOME_SOCKS_PORT: '70000' }), /CHARTER_HOME_SOCKS_PORT/);
+  assert.throws(() => loadConfig({ ...HOME_ENV, CHARTER_HOME_HTTP_PORT: '70000' }), /CHARTER_HOME_HTTP_PORT/);
+  assert.equal(loadConfig({ ...HOME_ENV, CHARTER_HOME_SOCKS_PORT: '65535', CHARTER_HOME_HTTP_PORT: '65535' }).home?.socksPort, 65535);
   assert.equal(loadConfig({ ...HOME_ENV, CHARTER_HOME_DIR: '/mnt/h' }).home?.dir, '/mnt/h');
 });
 

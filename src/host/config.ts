@@ -152,12 +152,16 @@ export function loadConfig(env: Record<string, string | undefined>): HostConfig 
       throw new Error('CHARTER_HOME_ROOT needs CHARTER_RUNTIME=runsc: a root home is only as contained as gVisor makes it');
     }
     const onion = publicHost === undefined || flag(env, 'CHARTER_HOME_ONION');
+    const socksPort = num(env, 'CHARTER_HOME_SOCKS_PORT', 9050);
+    if (socksPort > 65535) throw new Error('CHARTER_HOME_SOCKS_PORT must be a port number');
+    const httpPort = num(env, 'CHARTER_HOME_HTTP_PORT', 9080);
+    if (httpPort > 65535) throw new Error('CHARTER_HOME_HTTP_PORT must be a port number');
     home = {
       dir: env.CHARTER_HOME_DIR?.trim() || join(dataDir, 'homes'),
       network: env.CHARTER_HOME_NETWORK?.trim() || 'charter-home',
       gateway,
-      socksPort: num(env, 'CHARTER_HOME_SOCKS_PORT', 9050),
-      httpPort: num(env, 'CHARTER_HOME_HTTP_PORT', 9080),
+      socksPort,
+      httpPort,
       diskGib,
       root,
       ...(publicHost !== undefined ? { publicHost } : {}),
