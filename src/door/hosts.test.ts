@@ -726,3 +726,23 @@ test('M1: a reaper log never carries the RPC URL an error names', async () => {
   assert.ok(logs.some((l) => l.includes('channel reaper') && l.includes('<url>')), logs.join('\n'));
   assert.ok(!logs.some((l) => l.includes('SECRETKEY')));
 });
+
+test('the reaper does not withdraw a newly registered probing host before IDLE_WITHDRAW_MS', async () => {
+  const { reg } = registry();
+  const f = fakeChannels();
+  const hostId = add(reg, 'new-probing', T0);
+  assert.equal(reg.get(hostId)!.state, 'probing');
+  const ch = f.open(hostId, 100_000n);
+  f.pins.set(hostId, ch);
+  const locked = new Map([[hostId, 100_000n]]);
+  // 1 minute after registration: first probe is still in flight (lastLeaseAt is undefined).
+  f.clock.t = T0 + 60_000;
+  const r = reaperFor(reg, f, new Map(), locked);
+  await r.run();
+  assert.deepEqual(f.writes, [], 'newly registered probing host channel must not be withdrawn');
+  assert.equal(locked.get(hostId), 100_000n);
+  // Once IDLE_WITHDRAW_MS (7 days) elapses from registeredAt with no probe/lease activity, it is reaped.
+  f.clock.t = T0 + 7 * DAY;
+  await r.run();
+  assert.deepEqual(f.writes, [`initiate ${ch} 100000`]);
+});

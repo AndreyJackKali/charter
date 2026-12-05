@@ -497,8 +497,8 @@ export async function reapChannels(d: ReaperDeps): Promise<void> {
   for (const r of hosts) {
     const channels = byHost.get(r.hostId)!;
     if (channels.length === 0) continue;
-    const last = d.lastLeaseAt(r.hostId);
-    const idle = last === undefined || d.now() - last >= IDLE_WITHDRAW_MS;
+    const last = d.lastLeaseAt(r.hostId) ?? r.registeredAt;
+    const idle = d.now() - last >= IDLE_WITHDRAW_MS;
     const due = (r.state === 'dropped' && !d.ticking(r.hostId)) || idle;
     const pinned = await d.payer.pinnedChannel(r.hostId);
     const marked = new Set(await d.payer.withdrawing(r.hostId));
