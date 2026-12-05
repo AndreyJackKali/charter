@@ -10,6 +10,9 @@ does not close an open issue may be closed without review. If two pull requests 
 the one that fits best is merged, which is not always the first. To propose something new, open an issue
 first.
 
+A fix for an issue you opened yourself is merged only when the bug can happen on the live service: say in
+the issue which caller reaches it. A check on an input no caller can produce is closed.
+
 ## Before you open a pull request
 
 You need Node 22 and Python 3 with NumPy (the python job's tests run it).
@@ -36,7 +39,7 @@ Tests use throwaway keys made in the test.
 
 A contribution comes in under the license of the directory it changes: AGPL-3.0-only for the door, the
 host, the job images, the grant fund and the web app; MIT for `mcp/`, `plugins/charter/`,
-`clawhub/charter-compute/` and `web/openhuman/`. You keep the copyright in what you write. See the
+`clawhub/charter-compute/`, `web/openhuman/` and `integrations/`. You keep the copyright in what you write. See the
 License section of the README.
 
 ## Slop Cash
