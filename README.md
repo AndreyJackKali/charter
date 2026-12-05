@@ -192,6 +192,10 @@ costs the renter nothing: the price is the same with or without it.
   `paid`, `owed` (micro-USDC strings), `held`, and `payouts` (`amount`, `tx`, `at`, newest first, at most 50).
   An address the door has never seen answers zeros. It never shows who the renters were. `held: true` means
   payouts to that address are paused until the operator clears it.
+  The `charter` CLI reads the same answer: `charter referral <0x address> [--door <url>] [--json]` prints the
+  rate, hours, earned, paid and owed in USDC, whether payouts are held, and the latest payouts with their
+  transaction hashes; `--json` prints the door's answer as is. It needs no key file, and a malformed address
+  exits 1 before any request.
 - **Your own address.** A renter may name its own address. That is the discount: it earns back its share.
 - **Homes.** A home's referrer is set at the home's first paid hour, from the lease that opened it, and no
   later request can change it. Every later lease of that home earns for that address, named or not. A home

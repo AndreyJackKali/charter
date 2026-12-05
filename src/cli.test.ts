@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { getAddress } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { DEFAULT_DOOR, formatUsdc, runCli, sshLine, type CliDeps } from './cli.js';
 import type { Answer, DoorClient } from './fund/door-client.js';
@@ -34,7 +35,7 @@ interface FakeDoor {
  * A door that lists `offers`, opens LEASE on POST /v1/leases, and keeps one lease whose host count starts at
  * `paidIntervals`. Each paid tick at the expected index counts one more and costs 7000.
  */
-function fakeDoor(o: { offers?: unknown[]; paidIntervals?: number; clock: { t: number } }): FakeDoor {
+function fakeDoor(o: { offers?: unknown[]; paidIntervals?: number; referrals?: Record<string, unknown>; clock: { t: number } }): FakeDoor {
   const calls: string[] = [];
   const paid: unknown[] = [];
   let count = o.paidIntervals ?? 0;
@@ -48,6 +49,12 @@ function fakeDoor(o: { offers?: unknown[]; paidIntervals?: number; clock: { t: n
       calls.push(`GET ${path}`);
       if (path === '/v1/offers') return ok(o.offers ?? [offer(`${HOST}:o1`)]);
       if (path === `/v1/leases/${LEASE}`) return ok({ lease: lease(), stopped: false, offer: offer(`${HOST}:o1`) });
+      if (path.startsWith('/v1/referrals/')) {
+        const a = path.slice('/v1/referrals/'.length).toLowerCase();
+        const found = o.referrals?.[a];
+        if (found) return ok(found);
+        return ok({ address: a, bps: 1000, hours: 0, earned: '0', paid: '0', owed: '0', held: false, payouts: [] });
+      }
       return { status: 404, body: { error: 'not_found' } };
     },
     post: async (path, json) => (calls.push(`POST ${path} ${JSON.stringify(json)}`), ok({ leaseId: LEASE, state: 'awaiting_first_tick' })),
@@ -219,6 +226,95 @@ test('status reads the lease from the door, with no key', async () => {
   const missing = await cli(['status', 'f'.repeat(32)], {}, fakeDoor({ clock }));
   assert.equal(missing.code, 1);
   assert.match(missing.err, /404 not_found/);
+});
+
+const REF = `0x${'1a'.repeat(20)}`;
+/** The door's answer for REF: 3 hours, 2100 earned, 1000 paid, payouts held, two payouts. */
+const REF_ANSWER = {
+  address: REF,
+  bps: 1000,
+  hours: 3,
+  earned: '2100',
+  paid: '1000',
+  owed: '1100',
+  held: true,
+  payouts: [
+    { amount: '1000', tx: `0x${'9'.repeat(64)}`, at: 1_700_000_000_000 },
+    { amount: '500', tx: `0x${'8'.repeat(64)}`, at: 1_699_000_000_000 },
+  ],
+};
+
+test('referral prints the rate, hours and USDC totals with no key, and the latest payouts with their hashes', async () => {
+  const door = fakeDoor({ clock: { t: 0 }, referrals: { [REF]: REF_ANSWER } });
+  const r = await cli(['referral', REF], {}, door);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.out.split('\n').slice(0, 7), [
+    `referral ${REF}`,
+    'rate 1000 bps',
+    'hours 3',
+    'earned 0.0021 USDC',
+    'paid 0.001 USDC',
+    'owed 0.0011 USDC',
+    'payouts held',
+  ]);
+  assert.match(r.out, /payout 0.001 USDC 0x9{64} 2023-11-14T22:13:20\.000Z/);
+  assert.match(r.out, /payout 0.0005 USDC 0x8{64}/);
+  assert.deepEqual(door.calls, [`GET /v1/referrals/${REF}`]);
+  assert.equal(door.built[0]!.key, undefined);
+});
+
+test('referral --json prints the door\'s answer as is', async () => {
+  const door = fakeDoor({ clock: { t: 0 }, referrals: { [REF]: REF_ANSWER } });
+  const r = await cli(['referral', REF, '--json'], {}, door);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(JSON.parse(r.out), REF_ANSWER);
+});
+
+test('referral for an address the door never saw prints zeros, not an error', async () => {
+  const door = fakeDoor({ clock: { t: 0 } });
+  const unseen = `0x${'2b'.repeat(20)}`;
+  const r = await cli(['referral', unseen], {}, door);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.out, [
+    `referral ${unseen}`,
+    'rate 1000 bps',
+    'hours 0',
+    'earned 0 USDC',
+    'paid 0 USDC',
+    'owed 0 USDC',
+    'payouts not held',
+    'no payouts',
+  ].join('\n'));
+});
+
+/** A mixed-case address whose checksum is wrong: one letter of a checksummed address flipped. */
+function brokenChecksum(a: string): string {
+  const c = getAddress(a);
+  const i = [...c].findIndex((ch, n) => n > 1 && /[a-f]/i.test(ch));
+  const ch = c[i]!;
+  return c.slice(0, i) + (ch === ch.toLowerCase() ? ch.toUpperCase() : ch.toLowerCase()) + c.slice(i + 1);
+}
+
+test('a malformed referral address exits 1 before any request', async () => {
+  const clock = { t: 0 };
+  for (const bad of ['nope', '0x123', brokenChecksum(REF), `0x${'0'.repeat(40)}`]) {
+    const door = fakeDoor({ clock });
+    const r = await cli(['referral', bad], {}, door);
+    assert.equal(r.code, 1, bad);
+    assert.match(r.err, /is not a referral address/);
+    assert.deepEqual(door.calls, [], 'no request');
+    assert.deepEqual(door.built, [], 'no client built');
+  }
+});
+
+test('referral with no address exits 2 with usage', async () => {
+  const r = await cli(['referral'], {}, fakeDoor({ clock: { t: 0 } }));
+  assert.equal(r.code, 2);
+  assert.match(r.err, /referral takes <address>/);
+  assert.match(r.err, /^usage:/m);
+  const two = await cli(['referral', REF, REF], {}, fakeDoor({ clock: { t: 0 } }));
+  assert.equal(two.code, 2);
+  assert.match(two.err, /referral takes <address>/);
 });
 
 test('address prints the key file\'s address', async () => {
