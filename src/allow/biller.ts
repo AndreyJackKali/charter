@@ -671,7 +671,7 @@ class One {
       await this.post({ reason: PRICE_ROSE });
       return this.backOff('price', `offer ${offerId} asks ${String(row.tickPrice)} micro-USDC an hour, above the ${String(this.a.tickMicro)} the person approved; not re-opened`);
     }
-    if (now > tick) tick = now;
+    tick = now;
     if (!(await this.haveCredit(tick, st))) {
       this.e.nextReadAt = this.t + BACKOFF_MS;
       this.save();

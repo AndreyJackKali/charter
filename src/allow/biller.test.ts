@@ -1157,3 +1157,25 @@ test('a closed home is not re-opened when its offer now asks more than was appro
   assert.equal(r.door.a(id).reason, 'price rose above what was approved');
   assert.ok(r.problems.some((p) => p.key === 'price' && /12000/.test(p.msg)));
 });
+
+test('a closed home re-opens at the offer current price when the offer price dropped below the old lease', async () => {
+  const r = rig();
+  const { id, homeId } = r.door.home({}, { state: 'closed' });
+  // Credit covers the offer's current price (4000), not the closed lease's old open-time price (7000), and the period is spent.
+  r.chain.spent = 5_208_000n;
+  r.state.entries[id] = { allowanceId: id, creditMicro: '5000' };
+  r.door.onGet = (path) => (path === '/v1/offers' ? { status: 200, body: [{ ...r.door.offer, tickPrice: '4000' }] } : undefined);
+  r.door.onPay = (path) => {
+    if (path !== '/v1/rent') return undefined;
+    const leaseId = '99'.repeat(16);
+    const paidThrough = r.clock.t + HOUR;
+    r.door.leases.set(leaseId, { state: 'running', paidIntervals: 1, paidThrough });
+    r.door.homes.get(homeId)!.leaseId = leaseId;
+    return { status: 200, body: { leaseId, state: 'running', paidIntervals: 1, paidThrough }, paid: 4000n };
+  };
+  await r.run();
+  assert.equal(r.door.pays.filter((p) => p.path === '/v1/rent').length, 1);
+  assert.equal(JSON.parse(r.door.savedAtPay[0]!).entries[id].openInFlight.micro, '4000');
+  assert.equal(r.credit(id), '1000');
+  assert.equal(r.door.stateOf(id), 'active');
+});
