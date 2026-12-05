@@ -60,14 +60,52 @@ test('each command calls its action with what was typed and prints one JSON docu
   assert.deepEqual(t.calls, [
     ['offers'],
     ['wallet'],
-    ['runPython', 'print(1)', undefined],
-    ['runPython', 'print(2)', 120],
-    ['fetchPages', ['https://a.example', 'https://b.example'], 200],
-    ['rentHome', ['ssh-ed25519 AAAA one', 'ssh-ed25519 BBBB two'], undefined],
-    ['rentHome', ['ssh-ed25519 AAAA one', 'ssh-ed25519 BBBB two'], 'charter-hermes'],
+    ['runPython', 'print(1)', undefined, undefined],
+    ['runPython', 'print(2)', 120, undefined],
+    ['fetchPages', ['https://a.example', 'https://b.example'], 200, undefined],
+    ['rentHome', ['ssh-ed25519 AAAA one', 'ssh-ed25519 BBBB two'], undefined, undefined],
+    ['rentHome', ['ssh-ed25519 AAAA one', 'ssh-ed25519 BBBB two'], 'charter-hermes', undefined],
     ['lease', ID],
     ['extend', ID, 3],
   ]);
+});
+
+test('--referral on run-python, fetch and rent-home reaches the action', async () => {
+  const ref = '0xab5801a7d398351b8be11c439e05c5b3259aec9b';
+  const t = io({ 'job.py': 'print(1)', 'keys.pub': 'ssh-ed25519 AAAA one\n' });
+  for (const argv of [
+    ['run-python', 'job.py', '--referral', ref],
+    ['fetch', 'https://a.example', '--wait', '90', '--referral', ref],
+    ['rent-home', 'keys.pub', '--image', 'charter-hermes', '--referral', ref],
+  ]) {
+    const r = await cli(argv, t.i);
+    assert.equal(r.code, 0, r.out);
+    assert.doesNotThrow(() => JSON.parse(r.out));
+  }
+  assert.deepEqual(t.calls, [
+    ['runPython', 'print(1)', undefined, ref],
+    ['fetchPages', ['https://a.example'], 90, ref],
+    ['rentHome', ['ssh-ed25519 AAAA one'], 'charter-hermes', ref],
+  ]);
+});
+
+test('a bad or misplaced --referral exits 2 before reading files or making actions', async () => {
+  const ref = '0xab5801a7d398351b8be11c439e05c5b3259aec9b';
+  const t = io();
+  for (const argv of [
+    ['run-python', 'missing.py', '--referral', 'not-an-address'],
+    ['run-python', 'missing.py', '--referral'],
+    ['fetch', 'https://a.example', '--referral', '0x1234'],
+    ['rent-home', 'missing.pub', '--referral', '0xzzzz'],
+    ['offers', '--referral', ref],
+    ['extend', ID, '1', '--referral', ref],
+  ]) {
+    const r = await cli(argv, t.i);
+    assert.equal(r.code, 2, argv.join(' '));
+    assert.match(JSON.parse(r.out).error, /charter-mcp --help/);
+  }
+  assert.equal(t.made(), 0);
+  assert.deepEqual(t.calls, []);
 });
 
 test('a command typed wrong is refused with exit 2 before any action runs', async () => {

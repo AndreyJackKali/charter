@@ -219,7 +219,7 @@ export interface Rented {
 const REFERRAL = /^0x[0-9a-fA-F]{40}$/;
 
 /** The referral address as given (the door checks the checksum), or an error before any request. */
-function referralArg(referral: unknown): string {
+export function referralArg(referral: unknown): string {
   if (typeof referral !== 'string' || !REFERRAL.test(referral)) throw new Error('the referral must be a 0x address: 0x and 40 hex digits; nothing was sent or paid');
   return referral;
 }

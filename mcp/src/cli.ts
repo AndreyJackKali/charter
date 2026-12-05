@@ -3,16 +3,18 @@
  * drives a shell instead of speaking MCP. Every answer is one JSON document on stdout; a failure is
  * `{"error": "..."}` and exit code 1. The money rules are the server's own (core.ts).
  */
-import type { Pitch } from './core.js';
+import { referralArg, type Pitch } from './core.js';
 import type { Actions } from './server.js';
 
 export const USAGE = `usage:
   charter-mcp                                   run as an MCP server over stdio
   charter-mcp offers                            free: the machines on sale and the price
   charter-mcp wallet                            free: the wallet to fund, its balance, the caps
-  charter-mcp run-python <file | -> [--wait N]  PAID, one interval: run a Python script, print its output
-  charter-mcp fetch <url> [url ...] [--wait N]  PAID, one interval: load up to five pages, print their text
-  charter-mcp rent-home <keys.pub> [--image charter-home | charter-hermes]
+  charter-mcp run-python <file | -> [--wait N] [--referral <0x address>]
+                                                PAID, one interval: run a Python script, print its output
+  charter-mcp fetch <url> [url ...] [--wait N] [--referral <0x address>]
+                                                PAID, one interval: load up to five pages, print their text
+  charter-mcp rent-home <keys.pub> [--image charter-home | charter-hermes] [--referral <0x address>]
                                                 PAID, one interval: open a Linux home with these SSH public keys
   charter-mcp lease <leaseId>                   free: state, paid time left, SSH address, finished output
   charter-mcp receipt <leaseId>                 free: a finished job's signed receipt (the output's SHA-256), checked
@@ -71,6 +73,15 @@ function waitOf(flags: Record<string, string>): number | undefined {
   return Number(flags.wait);
 }
 
+function referralOf(flags: Record<string, string>): string | undefined {
+  if (flags.referral === undefined) return undefined;
+  try {
+    return referralArg(flags.referral);
+  } catch (e) {
+    throw new UsageError(String((e as Error)?.message ?? e));
+  }
+}
+
 export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
   const [cmd, ...args] = argv;
   const ok = (o: unknown): CliResult => ({ code: 0, out: JSON.stringify(o, null, 2) });
@@ -83,27 +94,31 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
         parse(args, []);
         return ok(await io.actions().wallet());
       case 'run-python': {
-        const { rest, flags } = parse(args, ['wait']);
+        const { rest, flags } = parse(args, ['wait', 'referral']);
         // A lone "-" is stdin, not an option.
         if (rest.length !== 1) throw new UsageError('run-python takes one script file, or - for stdin');
         const wait = waitOf(flags);
+        const referral = referralOf(flags);
         const script = rest[0] === '-' ? await io.readStdin() : io.readFile(rest[0]!);
-        return ok(await io.actions().runPython(script, wait));
+        return ok(await io.actions().runPython(script, wait, referral));
       }
       case 'fetch': {
-        const { rest, flags } = parse(args, ['wait']);
+        const { rest, flags } = parse(args, ['wait', 'referral']);
         if (rest.length < 1) throw new UsageError('fetch takes one to five URLs');
-        return ok(await io.actions().fetchPages(rest, waitOf(flags)));
+        const wait = waitOf(flags);
+        const referral = referralOf(flags);
+        return ok(await io.actions().fetchPages(rest, wait, referral));
       }
       case 'rent-home': {
-        const { rest, flags } = parse(args, ['image']);
+        const { rest, flags } = parse(args, ['image', 'referral']);
         if (rest.length !== 1) throw new UsageError('rent-home takes one file of SSH public keys, one a line');
+        const referral = referralOf(flags);
         const keys = io
           .readFile(rest[0]!)
           .split('\n')
           .map((l) => l.trim())
           .filter((l) => l && !l.startsWith('#'));
-        return ok(await io.actions().rentHome(keys, flags.image));
+        return ok(await io.actions().rentHome(keys, flags.image, referral));
       }
       case 'lease': {
         const { rest } = parse(args, []);

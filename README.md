@@ -177,7 +177,7 @@ runs one whole lease as one command.
 ### Referrals
 
 A rent request can name a referral: `POST /v1/rent` (or `POST /v1/leases`) takes `"referral": "<0x address on Base>"`
-(the `charter-mcp` tools `charter_run_python`, `charter_fetch_pages` and `charter_rent_home` take `referral` too, and `charter rent` takes `--referral <address>`; the charter-mcp shell commands do not). That address earns a share of every hour the renter pays for. It
+(the `charter-mcp` tools `charter_run_python`, `charter_fetch_pages` and `charter_rent_home` take `referral` too, and `charter rent` and the charter-mcp shell commands `run-python`, `fetch` and `rent-home` take `--referral <0x address>`). That address earns a share of every hour the renter pays for. It
 costs the renter nothing: the price is the same with or without it.
 
 - **Who earns.** The rate is in `GET /v1/door` as `referral.bps` (1000 is 10%), and it is absent when the door
