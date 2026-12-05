@@ -641,6 +641,29 @@ test('C2: registry.drop marks a host dropped for good: a running registry sees i
   assert.deepEqual(again.dueProbes(T0 + 10 * DAY, 0, 10), [other]);
 });
 
+test('C2: probeResult does not revive a host dropped by the operator while a probe was in flight', () => {
+  const { reg, file } = registry();
+  const id = withRecord(reg, 'a', 1, 0);
+  // Operator drops the host from another process while a probe is in flight.
+  HostRegistry.drop(file, id, T0 + 5);
+  assert.equal(reg.get(id)!.state, 'dropped');
+  reg.probeResult(id, true, T0 + 10);
+  assert.equal(reg.get(id)!.state, 'dropped', 'passing probe must not re-list a dropped host');
+  assert.deepEqual(reg.listed(), []);
+  // A failed probe must not turn dropped back into hidden either.
+  reg.probeResult(id, false, T0 + 20);
+  assert.equal(reg.get(id)!.state, 'dropped', 'failing probe must not hide a dropped host');
+  // Even if probeResult runs before any get() has refreshed drops, the host stays dropped.
+  const id2 = withRecord(reg, 'b', 1, 0);
+  HostRegistry.drop(file, id2, T0 + 25);
+  reg.probeResult(id2, true, T0 + 30);
+  assert.equal(reg.get(id2)!.state, 'dropped', 'probeResult must refresh drops before updating state');
+  // Across a restart, both hosts remain dropped.
+  const again = new HostRegistry(file);
+  assert.equal(again.get(id)!.state, 'dropped');
+  assert.equal(again.get(id2)!.state, 'dropped');
+});
+
 test('I4: the reaper marks a channel it asked to withdraw, and clears the mark once finalized and resynced', async () => {
   const { reg } = registry();
   const f = fakeChannels();

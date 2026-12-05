@@ -276,7 +276,9 @@ export class HostRegistry {
 
   /** A pass lists the host and clears its run of host failures; a fail hides it, and the third in a row drops it. */
   probeResult(hostId: string, passed: boolean, now: number): void {
+    this.refreshDrops();
     this.update(hostId, (r) => {
+      if (r.operatorDroppedAt !== undefined) return;
       const p = r.probes;
       p.lastAt = now;
       if (passed) {
