@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
-import { fileRequestSink, logRequests, MAX_PATH, MAX_UA, type RequestEntry, type RequestSink } from './reqlog.js';
+import { fileRequestSink, logRequests, redactPath, MAX_PATH, MAX_UA, type RequestEntry, type RequestSink } from './reqlog.js';
 
 async function serve(sink: RequestSink, go: (base: string) => Promise<void>): Promise<void> {
   let t = 1_000_000;
@@ -48,10 +48,34 @@ test('an entry names the path, status and agent, and nothing that identifies the
   assert.ok(!line.includes('some/page'));
 });
 
+test('a lease id in the path is logged as :id, never raw (issue #72)', async () => {
+  const got: RequestEntry[] = [];
+  const id = '0123456789abcdef0123456789abcdef'; // 32-hex lease id, a bearer token
+  await serve((e) => got.push(e), async (base) => {
+    await fetch(`${base}/v1/leases/${id}/ticks`);
+    await fetch(`${base}/v1/leases/${id}/receipt`);
+    await settle(got, 2);
+  });
+  assert.equal(got.length, 2);
+  assert.deepEqual(
+    got.map((e) => e.p),
+    ['/v1/leases/:id/ticks', '/v1/leases/:id/receipt'],
+  );
+  for (const e of got) assert.ok(!JSON.stringify(e).includes(id));
+});
+
+test('redactPath only redacts 32+ hex segments, leaving short ids and words alone', () => {
+  assert.equal(redactPath('/v1/leases/0123456789abcdef0123456789abcdef/output/2'), '/v1/leases/:id/output/2');
+  assert.equal(redactPath('/v1/grants/0123456789abcdef0123456789abcdef0123456789abcdef'), '/v1/grants/:id');
+  assert.equal(redactPath('/v1/rent'), '/v1/rent');
+  assert.equal(redactPath('/v1/leases/abc123'), '/v1/leases/abc123');
+  assert.equal(redactPath('/v1/leases/0123456789abcdef0123456789abcdeg'), '/v1/leases/0123456789abcdef0123456789abcdeg');
+});
+
 test('long paths and agents are cut, a bare request has no agent or referrer, and a bad referrer is dropped', async () => {
   const got: RequestEntry[] = [];
   await serve((e) => got.push(e), async (base) => {
-    await fetch(`${base}/${'a'.repeat(MAX_PATH + 50)}`, { headers: { 'user-agent': 'b'.repeat(MAX_UA + 50), referer: 'not a url' } });
+    await fetch(`${base}/${'x'.repeat(MAX_PATH + 50)}`, { headers: { 'user-agent': 'b'.repeat(MAX_UA + 50), referer: 'not a url' } });
     await settle(got, 1);
   });
   assert.equal(got[0]!.p.length, MAX_PATH);
