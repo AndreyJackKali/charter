@@ -202,6 +202,19 @@ async function channelKeys(dir: string): Promise<string[]> {
   }
 }
 
+/** All channel ids known for this host: client records plus saved configs (covers a lost first deposit before a restart). */
+async function resyncKeys(dir: string): Promise<string[]> {
+  const keys = new Set(await channelKeys(dir));
+  try {
+    for (const f of await readdir(configDir(dir))) {
+      if (/^0x[0-9a-f]{64}\.json$/.test(f)) keys.add(f.slice(0, -'.json'.length));
+    }
+  } catch {
+    // No config dir yet.
+  }
+  return [...keys];
+}
+
 const amountOf = (v: string | undefined): bigint => (v !== undefined && /^\d+$/.test(v) ? BigInt(v) : 0n);
 
 /** The salt of the door's channel to a host: its hostId, so two hosts sharing a payTo never share a channel. */
@@ -367,7 +380,7 @@ export function doorPayer(o: {
     async resyncAll() {
       if (!o.readContract) return;
       for (const hostId of await hostDirs(o.channelDir)) {
-        for (const key of await channelKeys(hostChannelDir(o.channelDir, hostId))) await resyncChannel(hostId, key);
+        for (const key of await resyncKeys(hostChannelDir(o.channelDir, hostId))) await resyncChannel(hostId, key);
         const p = pending.get(hostId);
         if (p && amountOf((await storageOf(hostId).get(p.channelId))?.balance) >= p.balanceAfter) pending.delete(hostId);
       }

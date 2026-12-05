@@ -3,7 +3,7 @@
 // x402 402 and records what the door sent back. No chain, no facilitator.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -560,6 +560,28 @@ test('R5: resyncAll brings every record up to the chain; charged may jump severa
     chain.set(channelId, [900_000n, 90_000n]);
     await t.payerFor().resyncAll();
     assert.equal((await storage.get(channelId))?.balance, '600000');
+  } finally {
+    t.done();
+  }
+});
+
+test('R5: resyncAll rebuilds a missing client record when config/<channelId>.json exists after a lost first deposit', async () => {
+  const t = await setup();
+  try {
+    const channelId = askChannelId();
+    const cfgDir = join(t.channelDir, HOST_ID, 'config');
+    mkdirSync(cfgDir, { recursive: true });
+    writeFileSync(join(cfgDir, `${channelId}.json`), JSON.stringify({ channelId }));
+    const storage = new FileClientChannelStorage({ directory: join(t.channelDir, HOST_ID) });
+    assert.equal(await storage.get(channelId), undefined, 'no client record yet');
+    const chain = new Map<string, [bigint, bigint]>([[channelId, [500_000n, 10_000n]]]);
+    const payer = t.payerFor({ readContract: fakeChain(chain).readContract });
+    await payer.resyncAll();
+    assert.deepEqual(await storage.get(channelId), {
+      balance: '500000',
+      totalClaimed: '10000',
+      chargedCumulativeAmount: '10000',
+    });
   } finally {
     t.done();
   }
