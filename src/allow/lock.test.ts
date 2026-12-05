@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { LOCK_FILE, LOCK_STALE_MS, LockHeld, takeLock, type LockWho } from './lock.js';
+import { LOCK_FILE, LOCK_STALE_MS, LockHeld, processAlive, takeLock, type LockWho } from './lock.js';
 
 const dir = () => mkdtempSync(join(tmpdir(), 'allow-lock-'));
 const T0 = Date.UTC(2026, 10, 24, 12, 0);
@@ -73,4 +73,23 @@ test('release removes only our own lock', () => {
   a.release();
   assert.equal(existsSync(file), true);
   assert.equal(b.mine(), true);
+});
+
+test('processAlive rejects non-positive and non-integer pids', () => {
+  assert.equal(processAlive(0), false);
+  assert.equal(processAlive(-1), false);
+  assert.equal(processAlive(-process.pid), false);
+  assert.equal(processAlive(Number.NaN), false);
+  assert.equal(processAlive(1.5), false);
+});
+
+test('a lock file with a non-positive pid is treated as corrupt rather than live', () => {
+  const d = dir();
+  const file = join(d, LOCK_FILE);
+  writeFileSync(file, JSON.stringify({ pid: 0, host: 'box', nonce: 'n', at: Date.now() }));
+  const old = (Date.now() - LOCK_STALE_MS - 60_000) / 1000;
+  utimesSync(file, old, old);
+  const held = takeLock(d, who({ pid: 100, host: 'box', now: () => Date.now(), alive: processAlive }));
+  assert.equal(held.mine(), true);
+  held.release();
 });

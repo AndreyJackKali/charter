@@ -44,6 +44,7 @@ export class LockHeld extends Error {
 interface Body { pid: number; host: string; nonce: string; at: number }
 
 export function processAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
@@ -59,7 +60,7 @@ export function defaultWho(): LockWho {
 function read(file: string): Body | undefined {
   try {
     const b = JSON.parse(readFileSync(file, 'utf8')) as Body;
-    if (typeof b === 'object' && b !== null && Number.isSafeInteger(b.pid) && typeof b.host === 'string' && typeof b.nonce === 'string' && typeof b.at === 'number') return b;
+    if (typeof b === 'object' && b !== null && Number.isSafeInteger(b.pid) && b.pid > 0 && typeof b.host === 'string' && typeof b.nonce === 'string' && typeof b.at === 'number' && Number.isFinite(b.at)) return b;
   } catch {
     // missing, torn or not JSON
   }
