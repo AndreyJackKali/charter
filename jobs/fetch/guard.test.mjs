@@ -26,6 +26,15 @@ test('blocks loopback, unspecified, link-local, ULA and mapped IPv6', () => {
   }
 });
 
+test('blocks translated, local-use NAT64, 6to4, Teredo, discard and documentation IPv6', () => {
+  for (const a of [
+    '::ffff:0:127.0.0.1', '::ffff:0:8.8.8.8', '64:ff9b:1::a9fe:a9fe', '2002:7f00:1::1',
+    '2001:0:4136:e378:8000:63bf:3fff:fdd2', '100::1', '2001:db8::1',
+  ]) {
+    assert.equal(isBlockedAddress(a), true, a);
+  }
+});
+
 test('allows public IPv6 and mapped public IPv4', () => {
   for (const a of ['2606:2800:220:1:248:1893:25c8:1946', '2001:4860:4860::8888', '::ffff:8.8.8.8']) {
     assert.equal(isBlockedAddress(a), false, a);

@@ -60,6 +60,15 @@ function v6Blocked(addr) {
   if (g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff) return v4Blocked(embeddedV4());
   if (g.slice(0, 6).every((x) => x === 0)) return v4Blocked(embeddedV4());
   if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((x) => x === 0)) return v4Blocked(embeddedV4());
+  // IPv4-carrying forms refused wholesale, matching src/door/safe-fetch.ts:
+  // SIIT-translated (::ffff:0:a.b.c.d), local-use NAT64 (64:ff9b:1::/48), discard (100::/64),
+  // Teredo (2001::/32), documentation (2001:db8::/32), 6to4 (2002::/16).
+  if (g.slice(0, 4).every((x) => x === 0) && g[4] === 0xffff && g[5] === 0) return true;
+  if (g[0] === 0x64 && g[1] === 0xff9b && g[2] === 1) return true;
+  if (g[0] === 0x100 && g.slice(1, 4).every((x) => x === 0)) return true;
+  if (g[0] === 0x2001 && g[1] === 0) return true;
+  if (g[0] === 0x2001 && g[1] === 0xdb8) return true;
+  if (g[0] === 0x2002) return true;
   if ((g[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
   if ((g[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local (deprecated)
   if ((g[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
