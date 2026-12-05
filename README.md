@@ -277,8 +277,9 @@ top for renters.
    - `CHARTER_DOOR_URL` (default `https://charterhome.dev`) and `CHARTER_HOST_PORT`
      (default 7401, what Caddy proxies to).
    - `CHARTER_ALLOW_IMAGES` must include `charter-job-python`: the probe is a python job.
-   - `CHARTER_TICK_PRICE` and `CHARTER_INTERVAL_SECONDS` set your price. A probe pays at most 0.02 USDC a
-     tick, so a host priced above that is never listed.
+   - `CHARTER_TICK_PRICE` sets your price for an hour. Leave `CHARTER_INTERVAL_SECONDS` at 3600: the door
+     lists only a host whose tick is one hour. A probe pays at most 0.02 USDC a tick, so a host priced above
+     that is never listed.
 4. **Start**: copy `deploy/host/charter-host.service` to `~/.config/systemd/user/`, then
    `systemctl --user daemon-reload && systemctl --user enable --now charter-host`.
    The host registers itself with the door (`POST /v1/hosts`) at boot, again every minute until accepted,

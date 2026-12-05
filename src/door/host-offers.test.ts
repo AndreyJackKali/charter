@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { offerToJson } from '../offer.js';
 import type { Offer } from '../types.js';
-import { fetchHostOffer, listedOffers, OFFER_KEEP_MS, OFFER_REFRESH_MS } from './host-offers.js';
+import { checkHostOffer, fetchHostOffer, listedOffers, OFFER_KEEP_MS, OFFER_REFRESH_MS } from './host-offers.js';
 import { HostRegistry, hostIdOf } from './hosts.js';
 
 const URL_A = 'https://a.example';
@@ -26,9 +26,22 @@ test('fetchHostOffer reads GET {url}/v1/offer and takes only an offer that names
     offerToJson(offerOf(URL_A, { hostId: hostIdOf('https://b.example') })),
     offerToJson(offerOf(URL_A, { openPrice: 1n })),
     offerToJson(offerOf(URL_A, { statusPrice: 1n })),
+    offerToJson(offerOf(URL_A, { intervalSeconds: 60 })),
     'not json',
   ]) assert.equal(await fetchHostOffer(URL_A, answer(bad)), 'bad_offer', bad);
   assert.equal(await fetchHostOffer(URL_A, answer(offerToJson(offerOf(URL_A)), 500)), 'bad_offer');
+});
+
+/** A tick is one hour everywhere the door prices it (README): a shorter tick is not a cheaper hour. */
+test('checkHostOffer refuses an offer whose tick is not one hour', async () => {
+  for (const intervalSeconds of [60, 1800, 7200]) {
+    assert.deepEqual(
+      await checkHostOffer(URL_A, answer(offerToJson(offerOf(URL_A, { intervalSeconds })))),
+      { refused: 'interval' },
+      `intervalSeconds ${intervalSeconds}`,
+    );
+  }
+  assert.deepEqual(await checkHostOffer(URL_A, answer(offerToJson(offerOf(URL_A)))), offerOf(URL_A));
 });
 
 test('listedOffers: listed hosts only, refetched at most every 60 s; a failing host keeps its offer 10 minutes, then is hidden until it answers', async () => {

@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { offerToJson } from '../offer.js';
-import { OFFER } from '../tenant/test-host.js';
+import { HOURLY } from '../tenant/test-host.js';
 import type { Offer } from '../types.js';
 import { fetchHostOffer, listedOffers } from './host-offers.js';
 import { HOSTS_FILE, HostRegistry, hostIdOf } from './hosts.js';
@@ -15,8 +15,8 @@ import { doorApp, MAX_TICK_PRICE } from './server.js';
 
 const HOUR = 3_600_000;
 
-/** A host's offer at `url`, as its `GET /v1/offer` would answer it. */
-const offerAt = (url: string, over: Partial<Offer> = {}): Offer => ({ ...OFFER, hostId: hostIdOf(url), url, ...over });
+/** A host's offer at `url`, as its `GET /v1/offer` would answer it: an hourly one, as the door lists. */
+const offerAt = (url: string, over: Partial<Offer> = {}): Offer => ({ ...HOURLY, hostId: hostIdOf(url), url, ...over });
 
 /**
  * A door with a real registry whose registrations fetch offers from `answers` (by host URL): an Offer, raw
@@ -75,10 +75,10 @@ test('register then probe pass lists the host in /v1/offers with record.new true
     d.clock.t += 61_000;
     const list = (await d.get('/v1/offers')) as Array<Record<string, unknown>>;
     assert.equal(list.length, 1);
-    assert.equal(list[0]!.offerId, `${hostIdOf(url)}:${OFFER.id}`);
+    assert.equal(list[0]!.offerId, `${hostIdOf(url)}:${HOURLY.id}`);
     assert.equal(list[0]!.operator, 'independent');
     assert.deepEqual(list[0]!.record, { probesPassed: 1, leasesFinished: 0, successRate: 1, new: true });
-    assert.equal(list[0]!.tickPrice, OFFER.tickPrice.toString());
+    assert.equal(list[0]!.tickPrice, HOURLY.tickPrice.toString());
     assert.equal(((await d.get('/v1/hosts')) as Array<{ state: string }>)[0]!.state, 'listed');
   } finally {
     d.close();
@@ -90,6 +90,7 @@ test('bad_offer when openPrice is not 0, and for every other offer the door will
   const cases: Array<[string, Offer | string, string]> = [
     [at('open'), offerAt(at('open'), { openPrice: 1n }), 'open_price'],
     [at('status'), offerAt(at('status'), { statusPrice: 1n }), 'status_price'],
+    [at('short'), offerAt(at('short'), { intervalSeconds: 60 }), 'interval'],
     [at('tick'), offerAt(at('tick'), { tickPrice: MAX_TICK_PRICE + 1n }), 'tick_price'],
     [at('payto'), offerToJson(offerAt(at('payto'))).replace(/"payTo":"0x3+"/, '"payTo":"0x123"'), 'pay_to'],
     [at('other'), offerAt(at('elsewhere')), 'url_mismatch'],
