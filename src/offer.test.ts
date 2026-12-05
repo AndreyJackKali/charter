@@ -63,6 +63,12 @@ test('cpu, memoryMiB, intervalSeconds and firstTickGraceSeconds must be positive
   }
 });
 
+test('intervalSeconds is at most a day: 86400 parses, 86401 does not', () => {
+  assert.equal(offerFromJson(json({ intervalSeconds: 86_400 }))!.intervalSeconds, 86_400);
+  assert.equal(offerFromJson(json({ intervalSeconds: 86_401 })), null);
+  assert.equal(offerFromJson(json({ intervalSeconds: 1_000_000_000 })), null);
+});
+
 test('missing fields, a bad expiresAt and junk all return null', () => {
   for (const field of ['id', 'images', 'hiddenHost', 'hiddenEgress', 'expiresAt']) assert.equal(offerFromJson(json({ [field]: undefined })), null, field);
   for (const bad of [-1, 1.5, 2 ** 60, '0']) assert.equal(offerFromJson(json({ expiresAt: bad })), null, String(bad));

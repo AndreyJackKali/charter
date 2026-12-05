@@ -8,6 +8,14 @@ export function offerToJson(o: Offer): string {
 /** The longest host URL an offer may carry. */
 const MAX_URL_CHARS = 2048;
 
+/**
+ * The longest paid interval an offer may carry: one day. The door derives its batch-claim idle window
+ * from the longest lease interval it has opened (twice the interval), so an unbounded interval would
+ * let one host freeze every claim and refund door-wide. A day is far above every interval in use
+ * (hourly is the longest today) and keeps that window at two days at most.
+ */
+export const MAX_INTERVAL_SECONDS = 86_400;
+
 /** An http(s) URL of sane length. The door checks a host's URL further against its registry. */
 function isHttpUrl(v: unknown): v is string {
   if (typeof v !== 'string' || v.length > MAX_URL_CHARS) return false;
@@ -28,6 +36,10 @@ function parsePrice(v: unknown, zeroOk = false): Micro | null {
 
 function isPositiveInt(v: unknown): v is number {
   return typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
+}
+
+function isIntervalSeconds(v: unknown): v is number {
+  return isPositiveInt(v) && v <= MAX_INTERVAL_SECONDS;
 }
 
 function isStringArray(v: unknown): v is string[] {
@@ -59,7 +71,7 @@ export function offerFromJson(text: string): Offer | null {
   const statusPrice = parsePrice(c.statusPrice, true);
   if (tickPrice === null || openPrice === null || statusPrice === null) return null;
 
-  if (!isPositiveInt(c.cpu) || !isPositiveInt(c.memoryMiB) || !isPositiveInt(c.intervalSeconds) || !isPositiveInt(c.firstTickGraceSeconds)) {
+  if (!isPositiveInt(c.cpu) || !isPositiveInt(c.memoryMiB) || !isIntervalSeconds(c.intervalSeconds) || !isPositiveInt(c.firstTickGraceSeconds)) {
     return null;
   }
   if (!isStringArray(c.images)) return null;
