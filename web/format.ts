@@ -251,14 +251,14 @@ export function recordLabel(r: HostRecord): string {
 }
 
 export function parseOffer(o: unknown): PublicOffer | undefined {
+  const pos = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
   const x = o as Partial<PublicOffer> | null;
   if (
     x &&
     typeof x.offerId === 'string' &&
-    typeof x.cpu === 'number' &&
-    typeof x.memoryMiB === 'number' &&
-    typeof x.intervalSeconds === 'number' &&
-    x.intervalSeconds > 0 &&
+    pos(x.cpu) &&
+    pos(x.memoryMiB) &&
+    pos(x.intervalSeconds) &&
     typeof x.tickPrice === 'string' &&
     /^\d+$/.test(x.tickPrice) &&
     typeof x.hiddenHost === 'boolean'
@@ -270,7 +270,6 @@ export function parseOffer(o: unknown): PublicOffer | undefined {
     const leases = num(x.leases);
     const lastLeaseAt = num(x.lastLeaseAt);
     const h = x.home as Partial<NonNullable<PublicOffer['home']>> | undefined;
-    const pos = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
     const home = h && pos(h.diskGiB) && pos(h.retentionDays) && pos(h.slots)
       ? { diskGiB: h.diskGiB, retentionDays: h.retentionDays, slots: h.slots, ...(typeof h.tested === 'boolean' ? { tested: h.tested } : {}) }
       : undefined;
