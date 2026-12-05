@@ -249,8 +249,8 @@ charter-door referrals [list]
 charter-door referrals resolve <payoutId> sent <0x tx hash (64 hex)>
 charter-door referrals resolve <payoutId> failed
 charter-door referrals release <0x address>
-charter-door referrals bind <homeId (64 hex)> <0x address>
-charter-door referrals unbind <homeId (64 hex)>
+charter-door referrals bind <homeId (16 hex)> <0x address>
+charter-door referrals unbind <homeId (16 hex)>
 ```
 
 - `list` prints one line per address (`<address> earned <n> paid <n> owed <n>`, with `held: <reason>` when held)
@@ -264,7 +264,7 @@ charter-door referrals unbind <homeId (64 hex)>
 - `release <address>` clears a hold, so the next run pays what is owed. It exits 1 for an address the store has
   never seen. Example: `charter-door referrals release 0xabc...` (the full 40 hex address).
 - `bind <homeId> <address>` sets a home's referrer by hand, replacing any it had; `unbind <homeId>` removes it.
-  Example: `charter-door referrals bind <64 hex home id> 0x<40 hex address>`.
+  Example: `charter-door referrals bind <16 hex home id> 0x<40 hex address>`.
 
 **An unresolved payout.** Only resolve an intent that has raised a `referral payout unresolved` alert: an intent
 that is merely in flight also lists as open, and it closes by itself when the send ends. For one that has, look the address up on a Base explorer first (basescan.org, the USDC contract's

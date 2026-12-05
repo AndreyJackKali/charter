@@ -9,12 +9,13 @@ const USAGE = [
   '       charter-door referrals resolve <payoutId> sent <0x tx hash (64 hex)>',
   '       charter-door referrals resolve <payoutId> failed',
   '       charter-door referrals release <0x address>',
-  '       charter-door referrals bind <homeId (64 hex)> <0x address>',
-  '       charter-door referrals unbind <homeId (64 hex)>',
+  '       charter-door referrals bind <homeId (16 hex)> <0x address>',
+  '       charter-door referrals unbind <homeId (16 hex)>',
 ].join('\n');
 
 const ADDRESS = /^0x[0-9a-f]{40}$/;
-const HOME_ID = /^[0-9a-f]{64}$/;
+/** A home's id: the first 16 hex of the SHA-256 of its sorted keys (homeIdOf in src/jobs.ts). */
+const HOME_ID = /^[0-9a-f]{16}$/;
 const TX = /^0x[0-9a-fA-F]{64}$/;
 
 type Op =

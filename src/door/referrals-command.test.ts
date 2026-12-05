@@ -9,7 +9,7 @@ import { referralsCommand } from './referrals-command.js';
 
 const A = '0x' + 'ab'.repeat(20);
 const B = '0x' + 'cd'.repeat(20);
-const HOME = 'e'.repeat(64);
+const HOME = 'e'.repeat(16);
 const TX = '0x' + '12'.repeat(32);
 
 /** A data dir with A owed 300000 (100000 paid), B held, and one open intent to B. */
@@ -133,9 +133,11 @@ test('bad arguments exit 2 with a usage line and append nothing', () => {
     ['release'],
     ['release', 'nope'],
     ['bind', 'h1', A],
+    ['bind', 'e'.repeat(64), A],
     ['bind', HOME, 'nope'],
     ['bind', HOME],
     ['unbind', 'h1'],
+    ['unbind', 'e'.repeat(64)],
     ['unbind'],
   ];
   for (const args of bad) {
