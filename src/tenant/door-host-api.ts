@@ -67,8 +67,9 @@ const leasePath = (leaseId: string) => `/v1/leases/${encodeURIComponent(leaseId)
  * The door's renter routes as a HostApi: `open` is POST /v1/leases on `offerId` (needed only to open), `tick`
  * the paid POST /v1/leases/:id/ticks, `status` GET /v1/leases/:id, output its parts. A non-2xx answer throws
  * HostError with the door's error. `spent()` sums what 2xx ticks signed (an `exact` payment settles only then).
+ * A `referral` named here goes in the open body; the door binds it to the lease (for a home, at its first paid hour).
  */
-export function doorHostApi(c: DoorClient, offerId?: string): HostApi {
+export function doorHostApi(c: DoorClient, offerId?: string, referral?: string): HostApi {
   let spent: Micro = 0n;
 
   const read = async (path: string): Promise<any> => {
@@ -85,7 +86,7 @@ export function doorHostApi(c: DoorClient, offerId?: string): HostApi {
   return {
     open: async (job) => {
       if (offerId === undefined) throw new Error('opening a lease needs an offer id');
-      const a = await c.post('/v1/leases', { offerId, ...bodyOf(job) });
+      const a = await c.post('/v1/leases', { offerId, ...bodyOf(job), ...(referral ? { referral } : {}) });
       if (!ok(a)) throw hostErrorOf(a);
       const r = a.body as OpenResult;
       // A home opens on the host that holds its disk, whatever offer was named: read which one, before paying.

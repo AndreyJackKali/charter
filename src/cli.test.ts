@@ -262,3 +262,37 @@ test('with no CHARTER_MAX_TICK the cap is 0.02 USDC: rent pays up to 20000 a tic
     { CHARTER_KEY_FILE: keyFile() }, door, clock);
   assert.equal(door.built[0]!.maxTickMicro, 20_000n);
 });
+
+test('rent --referral sends the referral, lower case, in the open body', async () => {
+  const clock = { t: 1_000_000 };
+  const door = fakeDoor({ clock });
+  const named = privateKeyToAccount(`0x${KEY_HEX}`).address;
+  const r = await cli(['rent', '--urls', 'https://e.com', '--max-intervals', '1', '--json', '--referral', named], { CHARTER_KEY_FILE: keyFile() }, door, clock);
+  assert.equal(r.code, 0, r.err);
+  const open = door.calls.find((c) => c.startsWith('POST /v1/leases'));
+  assert.ok(open?.includes(`"referral":"${named.toLowerCase()}"`), door.calls.join('\n'));
+  assert.deepEqual(door.paid, [{ index: 0 }]);
+});
+
+test('rent --referral with a bad address exits 1 and pays nothing', async () => {
+  const clock = { t: 1_000_000 };
+  const door = fakeDoor({ clock });
+  const checksummed = privateKeyToAccount(`0x${KEY_HEX}`).address;
+  const badChecksum = checksummed.replace(/[A-F]/, (ch) => ch.toLowerCase());
+  for (const bad of ['0x123', `0x${'0'.repeat(40)}`, badChecksum]) {
+    const r = await cli(['rent', '--urls', 'https://e.com', '--max-intervals', '1', '--referral', bad], { CHARTER_KEY_FILE: keyFile() }, door, clock);
+    assert.equal(r.code, 1, bad);
+    assert.match(r.err, /not a referral address/);
+  }
+  assert.deepEqual(door.calls, []);
+  assert.deepEqual(door.paid, []);
+});
+
+test('rent without --referral sends no referral field', async () => {
+  const clock = { t: 1_000_000 };
+  const door = fakeDoor({ clock });
+  const r = await cli(['rent', '--urls', 'https://e.com', '--max-intervals', '1', '--json'], { CHARTER_KEY_FILE: keyFile() }, door, clock);
+  assert.equal(r.code, 0, r.err);
+  const open = door.calls.find((c) => c.startsWith('POST /v1/leases'));
+  assert.ok(open && !open.includes('referral'), door.calls.join('\n'));
+});

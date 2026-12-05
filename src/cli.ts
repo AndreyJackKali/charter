@@ -3,6 +3,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { privateKeyToAccount } from 'viem/accounts';
+import { parseReferral } from './door/referrals.js';
 import { doorClient, type DoorClient } from './fund/door-client.js';
 import { MAX_SCRIPT_BYTES, fetchJob, homeJob, HOME_IMAGES, isHomeImage, isScript, normalizeSshKeys, pythonJob } from './jobs.js';
 import type { HomeAccess, JobSpec, Lease, Micro } from './types.js';
@@ -16,7 +17,7 @@ const DEFAULT_MAX_TICK: Micro = 20_000n;
 
 const USAGE = `usage:
   charter offers [--door <url>]
-  charter rent [--offer <hostId>:<id>] (--urls <a,b> | --python <file.py> | --home <keys file> [--image <home image>]) --max-intervals <n> [--door <url>] [--json]
+  charter rent [--offer <hostId>:<id>] (--urls <a,b> | --python <file.py> | --home <keys file> [--image <home image>]) --max-intervals <n> [--referral <address>] [--door <url>] [--json]
   charter renew --lease <id> [--from <index>] --max-intervals <n> [--door <url>] [--json]
   charter status <leaseId> [--door <url>] [--json]
   charter address
@@ -266,11 +267,16 @@ async function rentCommand(rest: string[], env: Env, d: CliDeps): Promise<number
       home: { type: 'string' },
       image: { type: 'string' },
       'max-intervals': { type: 'string' },
+      referral: { type: 'string' },
       door: { type: 'string' },
       json: { type: 'boolean' },
     },
     strict: true,
   });
+  const referral = values.referral === undefined ? undefined : parseReferral(values.referral, []);
+  if (referral === 'bad_referral') {
+    throw new Error(`--referral ${values.referral} is not a referral address: a 0x address whose capitals match its checksum, and not the zero address; nothing was paid`);
+  }
   const job = jobOf(values);
   const maxIntervals = positiveInt(values['max-intervals'], '--max-intervals');
   const cap = maxTick(env);
@@ -279,7 +285,7 @@ async function rentCommand(rest: string[], env: Env, d: CliDeps): Promise<number
 
   const offer = pickOffer((await read(c, '/v1/offers')) as DoorOffer[], job, values.offer, cap);
   checkPrice(offer, cap);
-  const api = doorHostApi(c, offer.offerId);
+  const api = doorHostApi(c, offer.offerId, referral);
   const opts: RunLeaseOpts = { maxIntervals, now: d.now, sleep: d.sleep, onEvent: leaseProgress(d, values.json) };
   let r: RunLeaseResult;
   try {
