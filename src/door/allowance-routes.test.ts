@@ -349,6 +349,7 @@ test('GET /v1/biller/homes/:homeId reports newest lease, its offer, host and liv
   assert.equal(j.offerId, offerId);
   const newerOwn = 'e'.repeat(32);
   s.ledger.open({ leaseId: newerOwn, offerId, createdAt: 100, offer: snapshotOffer(OFFER), homeId: HOME });
+  s.ledger.renterTick(newerOwn, '0xpayer');
   j = (await (await s.bill('GET', url)).json()) as Record<string, unknown>;
   assert.equal(j.leaseId, newerOwn);
   const g = s.grants.add({ name: 'Ada', pitch: 'p', sshKeys: NKEY, image: 'charter-home' } as never, 't');
@@ -373,6 +374,24 @@ test('GET /v1/biller/homes/:homeId names the home host\'s own offer when a newer
     assert.equal(j.leaseId, LEASE, 'the newest lease on the home host, not the newer one elsewhere');
     assert.equal(j.offerId, own);
     assert.equal(j.hostKnown, true);
+  } finally {
+    s.close();
+  }
+});
+
+test('an unpaid open on the same host does not hijack GET /v1/biller/homes/:homeId or POST /v1/allowances pricing', async () => {
+  const s = await start();
+  try {
+    const own = `${OFFER.hostId}:${OFFER.id}`;
+    const url = `/v1/biller/homes/${HOME}`;
+    const unpaid = 'f'.repeat(32);
+    const pricier = { ...OFFER, id: 'pricier', tickPrice: '999999' };
+    s.ledger.open({ leaseId: unpaid, offerId: `${OFFER.hostId}:${pricier.id}`, createdAt: 999, offer: snapshotOffer(pricier), fee: '100', homeId: HOME });
+    const j = (await (await s.bill('GET', url)).json()) as Record<string, unknown>;
+    assert.equal(j.leaseId, LEASE, 'unpaid open on the same host must not replace the paid lease');
+    assert.equal(j.offerId, own);
+    const created = await made(s);
+    assert.equal(s.allowances.get(created.allowanceId)!.tickMicro, '5100', 'allowance keeps the paid lease price');
   } finally {
     s.close();
   }

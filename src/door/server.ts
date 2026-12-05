@@ -613,11 +613,11 @@ export function doorApp(deps: DoorDeps): express.Express {
     const allowToken = deps.allowToken;
     const pageUrl = deps.allowPageUrl ?? 'https://charterhome.dev/allow';
     const ENDS: readonly string[] = ['cancelled', 'stopped', 'home_gone', 'operator'];
-    /** The home's newest lease on the host that holds its disk. A newer lease may be an unpaid open
-     *  elsewhere, and the biller never pays or opens on another host, so no price comes from one. */
+    /** The home's newest paid lease on the host that holds its disk. An unpaid open (here or elsewhere)
+     *  never owns the home or sets its price. */
     const ownLease = (homeId: string) => {
       const holder = registry.homeHost(homeId);
-      return holder === undefined ? undefined : ledger.all().filter((l) => l.homeId === homeId && l.offerId.startsWith(`${holder}:`)).sort((a, b) => b.createdAt - a.createdAt)[0];
+      return holder === undefined ? undefined : ledger.all().filter((l) => l.homeId === homeId && l.ticksPaidByRenter > 0 && l.offerId.startsWith(`${holder}:`)).sort((a, b) => b.createdAt - a.createdAt)[0];
     };
 
     app.post('/v1/allowances', (req, res) => {
