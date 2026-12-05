@@ -173,7 +173,16 @@ export function fileSpendBook(file: string, maxDay: bigint): SpendBook {
         write(d, next);
         return true;
       }),
-    release: (d, micro) => locked(file, () => write(d, of(read(), d) - micro)),
+    release: (d, micro) =>
+      locked(file, () => {
+        const o = read();
+        // A reservation from a day that is no longer in the book (a pay that
+        // straddled UTC midnight) must not rewrite the file: `write` keeps
+        // only the given day, so releasing a stale day would erase the new
+        // day's spend and reopen its cap.
+        if (!(d in o)) return;
+        write(d, of(o, d) - micro);
+      }),
   };
 }
 

@@ -300,6 +300,18 @@ test('the spend book reserves within the cap as one step and survives a restart'
   assert.equal(existsSync(`${o.spendFile}.lock`), false);
 });
 
+test('releasing a reservation from a day no longer in the book leaves the new day untouched', () => {
+  const o = options();
+  const book = fileSpendBook(o.spendFile, 20_000n);
+  assert.equal(book.reserve('2026-11-18', 7000n), true);
+  assert.equal(book.reserve('2026-11-19', 7000n), true);
+  // The day-1 reservation was for a pay that straddled UTC midnight; the
+  // release must not rewrite the file and erase the new day's spend.
+  book.release('2026-11-18', 7000n);
+  assert.equal(book.spent('2026-11-19'), 7000n);
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(o.spendFile, 'utf8'))), ['2026-11-19']);
+});
+
 test('a damaged spend book stops payments instead of counting as nothing spent', async () => {
   const o = options();
   for (const bad of ['garbage', '[]', '{"2026-11-18":7000}', '{"2026-11-18":"-5"}']) {
