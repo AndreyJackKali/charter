@@ -110,3 +110,22 @@ test('publishHiddenService leaves no temp file beside the conf', async () => {
   await publishHiddenService(d, 'h1', 2201);
   assert.deepEqual(await readdir(d.hsDir), ['h1.conf']);
 });
+
+test('publishHiddenService rolls back conf on reloadAnon failure so a retry still HUPs anon', async () => {
+  const { d, kills } = await setup(false);
+  await assert.rejects(publishHiddenService(d, 'h1', 2201), (e) => e instanceof AnonError && e.code === 'no_pid');
+  assert.deepEqual(kills, []);
+  await writeFile(d.pidFile, '4242\n');
+  await publishHiddenService(d, 'h1', 2201);
+  assert.deepEqual(kills, [[4242, 'SIGHUP']]);
+  assert.match(await readFile(join(d.hsDir, 'h1.conf'), 'utf8'), /127\.0\.0\.1:2201/);
+
+  // Updating port when reload fails rolls back to previous conf so retry reloads the new port.
+  await writeFile(d.pidFile, 'not-a-pid\n');
+  await assert.rejects(publishHiddenService(d, 'h1', 2202), (e) => e instanceof AnonError && e.code === 'no_pid');
+  assert.match(await readFile(join(d.hsDir, 'h1.conf'), 'utf8'), /127\.0\.0\.1:2201/);
+  await writeFile(d.pidFile, '4242\n');
+  await publishHiddenService(d, 'h1', 2202);
+  assert.equal(kills.length, 2);
+  assert.match(await readFile(join(d.hsDir, 'h1.conf'), 'utf8'), /127\.0\.0\.1:2202/);
+});

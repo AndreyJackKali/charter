@@ -73,10 +73,22 @@ export async function publishHiddenService(d: AnonDeps, homeId: string, port: nu
   const conf = hiddenServiceConf(d.homesDir, homeId, port) + '\n';
   const path = join(d.hsDir, `${homeId}.conf`);
   // A HUP resets anon's circuits, so an unchanged conf must not trigger one.
-  if ((await readFile(path, 'utf8').catch(() => undefined)) === conf) return;
+  const prev = await readFile(path, 'utf8').catch(() => undefined);
+  if (prev === conf) return;
   await writeFile(tmp, conf);
   await rename(tmp, path);
-  await reloadAnon(d);
+  try {
+    await reloadAnon(d);
+  } catch (e) {
+    // Roll back the conf so a subsequent retry still reloads anon instead of returning early.
+    if (prev === undefined) {
+      await rm(path, { force: true }).catch(() => undefined);
+    } else {
+      const rollback = join(d.hsDir, `.${homeId}.conf.tmp-${randomBytes(6).toString('hex')}`);
+      await writeFile(rollback, prev).then(() => rename(rollback, path)).catch(() => undefined);
+    }
+    throw e;
+  }
 }
 
 /** Drops the service from anon but keeps the keys, so the onion address survives a re-publish. */
