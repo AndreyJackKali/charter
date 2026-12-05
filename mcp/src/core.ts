@@ -391,7 +391,15 @@ export async function runJob(d: Deps, job: Job, waitSeconds: number, referral?: 
     return { rented, lease: seen, next: 'Still running. Call charter_lease with this leaseId to collect the output; it costs nothing and the hour is already paid.' };
   }
   if (seen.outputParts === 0) return { rented, lease: seen, next: `The lease ended with no output (${seen.closedReason ?? seen.state}).` };
-  return { rented, lease: seen, output: await output(d, rented.leaseId, seen.outputParts) };
+  try {
+    return { rented, lease: seen, output: await output(d, rented.leaseId, seen.outputParts) };
+  } catch (e) {
+    return {
+      rented,
+      lease: seen,
+      next: `The lease finished but its output could not be read (${(e as Error).message}). Call charter_lease with this leaseId; it costs nothing.`,
+    };
+  }
 }
 
 export interface Extended {

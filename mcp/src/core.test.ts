@@ -301,6 +301,22 @@ test('a paid job whose state cannot be read still hands back its leaseId', async
   assert.match(r.next!, /could not be read \(the status read answered 503\)/);
 });
 
+test('a paid job whose output cannot be read still hands back its leaseId', async () => {
+  const d = fake(
+    {
+      '/v1/offers': offers,
+      [`/v1/leases/${ID}`]: { status: 200, body: { lease: { state: 'done', paidIntervals: 1, outputParts: 1 } } },
+      [`/v1/leases/${ID}/output/0`]: { status: 502, body: {} },
+    },
+    rentOk,
+  );
+  const r = await runJob(d, { python: { script: 'x' } }, 10);
+  assert.equal(r.rented.leaseId, ID);
+  assert.equal(r.lease.state, 'done');
+  assert.equal(r.output, undefined);
+  assert.match(r.next!, /output could not be read.*charter_lease/);
+});
+
 test('fetch output drops the screenshots and long text is cut', async () => {
   const long = 'y'.repeat(MAX_TEXT + 50);
   const two = Buffer.from(JSON.stringify({ pages: [{ url: 'https://a.example', text: long, jpegBase64: 'AAAA' }, { url: 'https://b.example', error: 'timeout', text: '' }] }));
