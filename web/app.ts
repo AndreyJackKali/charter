@@ -7,7 +7,7 @@ import { CHOOSE_WALLET, NO_WALLET, chooseWallet, discoverWallets, requestAccount
 import { BASE_CHAIN_ID_HEX, type Eip1193 } from './wallet.js';
 import { channelSummary, readChannels, type ChannelSummary } from './channel.js';
 import { newTimeline, noteOutput, observe, type Timeline } from './timeline.js';
-import { parseSshKeys, sshLine } from './keys.js';
+import { claudeCodeLink, parseSshKeys, sshLine } from './keys.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -906,6 +906,8 @@ function render(p: LeasePage): void {
       if (ssh) {
         out.push(el('pre', 'mono', ssh));
         if (ssh.includes('ProxyCommand')) out.push(el('p', 'note', 'needs an Anyone client: replace <your Anyone SOCKS port> with your Anyone client\'s SOCKS port; see the ', link('agents page', '/agents', false)));
+        const cc = claudeCodeLink(lease.access);
+        if (cc) out.push(el('p', 'note', link('Open in Claude Code', cc, false), ' (desktop app 2.110 or later; it asks before it connects and uses your own SSH keys)'));
       } else {
         out.push(el('p', 'muted', 'address pending'));
       }

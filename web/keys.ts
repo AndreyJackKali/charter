@@ -39,3 +39,18 @@ export function sshLine(access: unknown): string | undefined {
   // The SOCKS port is the renter's own Anyone client's; the page says to put it in, as the CLI and docs do.
   return `ssh -o ProxyCommand="nc -x 127.0.0.1:<your Anyone SOCKS port> %h %p" tenant@${ssh.host}`;
 }
+
+/**
+ * A link that opens the home in Claude Code desktop over SSH (claude://code/new with ssh_host, ssh_port and
+ * ssh_folder; https://code.claude.com/docs/en/desktop#open-an-ssh-session-from-a-link). Given only when sshLine
+ * gives a plain public login, so it carries nothing the host sent that sshLine would refuse. An onion home gets
+ * none: Claude Code cannot reach the Anyone network. The link carries no key: the app asks before it connects and
+ * uses the renter's own SSH agent or ~/.ssh/config.
+ */
+export function claudeCodeLink(access: unknown): string | undefined {
+  const line = sshLine(access);
+  if (!line || line.includes('ProxyCommand')) return undefined;
+  const ssh = (access as { ssh: { host: string; port: number } }).ssh;
+  const q = new URLSearchParams({ ssh_host: `tenant@${ssh.host}`, ssh_port: String(ssh.port), ssh_folder: '~' });
+  return `claude://code/new?${q.toString().replace(/\+/g, '%20')}`;
+}

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseSshKeys, sshLine } from './keys.js';
+import { claudeCodeLink, parseSshKeys, sshLine } from './keys.js';
 
 const ED = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl you@host';
 const EC = 'ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTY=';
@@ -52,4 +52,23 @@ test('a public host with a bad port or user is pending', () => {
   assert.equal(sshLine({ ssh: { host: '37.27.86.235', port: 22003, user: 'root' } }), undefined);
   assert.equal(sshLine({ ssh: { host: 'a b', port: 22003, user: 'tenant' } }), undefined);
   assert.equal(sshLine({ ssh: { host: '-oProxyCommand=x', port: 22003, user: 'tenant' } }), undefined);
+});
+
+test('claudeCodeLink opens a plain public home in Claude Code and gives nothing otherwise', () => {
+  assert.equal(
+    claudeCodeLink({ ssh: { host: '37.27.86.235', port: 22006, user: 'tenant' } }),
+    'claude://code/new?ssh_host=tenant%4037.27.86.235&ssh_port=22006&ssh_folder=%7E',
+  );
+  assert.equal(
+    claudeCodeLink({ ssh: { host: 'homes.example.com', port: 22, user: 'tenant' } }),
+    'claude://code/new?ssh_host=tenant%40homes.example.com&ssh_port=22&ssh_folder=%7E',
+  );
+  for (const bad of [
+    { ssh: { host: `${'a2'.repeat(28)}.anyone`, port: 22, user: 'tenant' } },
+    { ssh: { host: '37.27.86.235', port: 22006, user: 'root' } },
+    { ssh: { host: '-oProxyCommand=x', port: 22006, user: 'tenant' } },
+    { ssh: { host: '37.27.86.235', port: 0, user: 'tenant' } },
+    null,
+    undefined,
+  ]) assert.equal(claudeCodeLink(bad), undefined, JSON.stringify(bad));
 });

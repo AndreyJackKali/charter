@@ -105,7 +105,9 @@ const apiFor = (o: Offer): HostApi => ({
       return { paidIntervals, duplicate: false };
     }
     const paidThrough = Date.now() + intervalSeconds * 1000;
-    f.lease = { ...l, state: 'running', paidIntervals, paidThrough };
+    // A home publishes an SSH address once running, as a real host does; 192.0.2.10 is a documentation address (RFC 5737).
+    const access = l.job.image === 'charter-home' || l.job.image === 'charter-hermes' ? { ssh: { host: '192.0.2.10', port: 22006, user: 'tenant' } } : undefined;
+    f.lease = { ...l, state: 'running', paidIntervals, paidThrough, ...(access ? { access } : {}) };
     return { paidIntervals, paidThrough, duplicate: false };
   },
   status: async (id): Promise<Lease> => {
