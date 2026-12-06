@@ -39,6 +39,13 @@ export interface X402Config {
   /** Where the batch-settlement server keeps its channel records (one JSON file per channel). */
   channelDir: string;
   /**
+   * How long the batch scheme trusts its mirrored on-chain channel state for local voucher verification
+   * (the scheme's `onchainStateTtlMs`). Left out: the scheme's default (30 s to 5 min by withdraw delay).
+   * The door sets 0: it pays a host real money per tick against a voucher, so every voucher is verified
+   * by the facilitator, whose answer syncs `withdrawRequestedAt` before the host is paid.
+   */
+  onchainStateTtlMs?: number;
+  /**
    * A second facilitator for `exact` only (CDP, CHARTER_CDP_KEY_FILE). CDP's Bazaar lists a resource only from
    * payments settled through CDP; batch stays with `facilitatorUrl`, whose claims and refunds the door's timers run.
    */
@@ -256,6 +263,7 @@ export function buildSchemes(cfg: X402Config): Schemes {
     storage: new FileChannelStorage({ directory: cfg.channelDir }),
     receiverAuthorizerSigner: claimSigner(cfg.claimKey),
     withdrawDelay: WITHDRAW_DELAY_SECONDS,
+    ...(cfg.onchainStateTtlMs !== undefined ? { onchainStateTtlMs: cfg.onchainStateTtlMs } : {}),
   });
   // Earlier facilitators take precedence per scheme. An exact facilitator that cannot be reached at boot lists
   // nothing, and exact falls back to the main facilitator.

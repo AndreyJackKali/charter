@@ -229,6 +229,15 @@ export function doorApp(deps: DoorDeps): express.Express {
   const withdrawing: (channelId: string) => Promise<boolean> =
     deps.withdrawing ?? (deps.schemes ? async (id) => ((await deps.schemes!.batch.getStorage().get(id))?.withdrawRequestedAt ?? 0) > 0 : async () => false);
   /**
+   * Whether this request's batch channel is withdrawing, read after the gate: the gate's facilitator
+   * verify is what syncs a withdraw request into the channel record, so a request the guard could not
+   * see (the payer asked on chain after the last sync) is visible here, before the host is paid.
+   */
+  const batchWithdrawing = async (req: express.Request): Promise<boolean> => {
+    const id = paymentIdOf(req);
+    return typeof id === 'object' && id.kind === 'batch' && (await withdrawing(id.channelId));
+  };
+  /**
    * The offer each paid rent was guarded against, keyed by its parsed body, so the gate prices exactly the
    * offer the handler opens on. A body with no entry (a bare probe) is priced from the offers as they stand.
    */
@@ -980,6 +989,7 @@ export function doorApp(deps: DoorDeps): express.Express {
     const id = req.params.id as string;
     const offer = res.locals.offer as Offer;
     if (!verified(res)) return;
+    if (await batchWithdrawing(req)) return void res.status(409).json({ error: 'channel_withdrawing' });
     const api = deps.api(offer);
     const deadline = res.locals.deadline as number | undefined;
     const sendOpts = deadline === undefined ? {} : { deadline };
@@ -1144,10 +1154,11 @@ export function doorApp(deps: DoorDeps): express.Express {
     if (res.locals.leaseId !== undefined) ticking.delete(res.locals.leaseId as string);
   });
 
-  const rent: express.RequestHandler = async (_req, res) => {
+  const rent: express.RequestHandler = async (req, res) => {
     const offer = res.locals.offer as Offer;
     const job = res.locals.job as JobSpec;
     if (!verified(res)) return;
+    if (await batchWithdrawing(req)) return void res.status(409).json({ error: 'channel_withdrawing' });
     const api = deps.api(offer);
     let r: OpenResult;
     try {

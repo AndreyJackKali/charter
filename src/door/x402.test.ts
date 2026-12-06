@@ -665,7 +665,7 @@ test('vouchers: the first is verified by the facilitator and settled locally; th
   }
 });
 
-test('a voucher on a channel whose payer has asked to withdraw: the door, reading its own channel record, answers 409 before the gate', async () => {
+test('a voucher on a channel whose payer has asked to withdraw: the door answers 409 channel_withdrawing and never pays the host for it', async () => {
   const fac = await facilitator();
   // The door is handed the schemes, as main.ts does, so its withdrawing check reads the scheme's channel records.
   const cfg = config(fac);
@@ -675,16 +675,20 @@ test('a voucher on a channel whose payer has asked to withdraw: the door, readin
     const id = await d.open();
     const required = await d.challenge(id);
     const { channelId } = channelOf(required);
-    // The facilitator saw a withdraw request on chain when it verified the first voucher.
+    // The facilitator saw a withdraw request on chain when it verified the first voucher. The guard
+    // could not see it (nothing synced yet), but the handler re-reads after the gate, so even this
+    // sync-carrying tick is refused before the host is paid.
     fac.verify = (b) => ({ isValid: true, payer: payerOf(b.paymentPayload), extra: { channelId, ...CHANNEL_STATE, withdrawRequestedAt: 1_700_000_000 } });
     const first = await d.post(`/v1/leases/${id}/ticks`, { index: 0 }, { 'payment-signature': await voucher(required, 5000n) });
-    assert.equal(first.status, 200, await first.text());
+    assert.equal(first.status, 409);
+    assert.deepEqual(await first.json(), { error: 'channel_withdrawing' });
     assert.equal(((await schemes.batch.getStorage().get(channelId))?.withdrawRequestedAt ?? 0) > 0, true, 'the record keeps the withdraw request');
-    const second = await d.post(`/v1/leases/${id}/ticks`, { index: 1 }, { 'payment-signature': await voucher(required, 10_000n) });
+    assert.equal(d.host.calls.filter((c) => c.startsWith('tick')).length, 0, 'the host was not paid');
+    const second = await d.post(`/v1/leases/${id}/ticks`, { index: 0 }, { 'payment-signature': await voucher(required, 5000n) });
     assert.equal(second.status, 409);
     assert.deepEqual(await second.json(), { error: 'channel_withdrawing' });
-    assert.equal(fac.calls.length, 1);
-    assert.equal(d.host.calls.filter((c) => c.startsWith('tick')).length, 1);
+    assert.equal(fac.calls.length, 1, 'the second is refused at the guard, before the gate');
+    assert.equal(d.host.calls.filter((c) => c.startsWith('tick')).length, 0);
   } finally {
     d.close();
     fac.close();

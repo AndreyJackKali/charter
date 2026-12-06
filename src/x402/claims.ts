@@ -42,11 +42,22 @@ export function selectRefundable(channels: Channel[], now: number, idleMs = REFU
 
 /**
  * Channels to claim now: vouchers past what is claimed on chain, and either idle (the lease is over or
- * paused) or withdrawing. A payer who asked to withdraw gets the balance back after the withdraw delay,
- * so the door claims at once, well inside it; the tick route refuses that channel's vouchers meanwhile.
+ * paused), withdrawing, or close enough to the withdraw delay that the claim must go out this round. A
+ * payer who asked to withdraw gets the balance back after the withdraw delay, so the door claims at
+ * once, well inside it; the tick route refuses that channel's vouchers meanwhile. The deadline case
+ * covers a withdraw the door never synced (no tick arrived to carry it): for an hourly lease the idle
+ * window (twice the interval) outlasts the withdraw delay, so without it the claim would come after
+ * the payer could finalize. The margin is two claim rounds, not one: rounds run every
+ * CLAIM_INTERVAL_SECONDS, so a channel selected one round before the delay runs out can have its claim
+ * submitted seconds before finalize opens; two rounds leaves a full round of slack. Claiming early only
+ * moves what the signed voucher already covers.
  */
 export function selectClaimable(channels: Channel[], now: number, idleMs = REFUND_IDLE_MS): Channel[] {
-  return channels.filter((c) => unclaimed(c) > 0n && (c.withdrawRequestedAt > 0 || idle(c, now, idleMs)));
+  return channels.filter(
+    (c) =>
+      unclaimed(c) > 0n &&
+      (c.withdrawRequestedAt > 0 || idle(c, now, idleMs) || now - c.lastRequestTimestamp >= c.channelConfig.withdrawDelay * 1000 - 2 * CLAIM_INTERVAL_SECONDS * 1000),
+  );
 }
 
 /** Milliseconds after a refund round before the settle that moves what the refund claimed to payTo. */

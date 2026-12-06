@@ -67,6 +67,10 @@ function x402Config(env: NodeJS.ProcessEnv, payTo: `0x${string}`): X402Config {
     facilitatorUrl: env.X402_FACILITATOR_URL?.trim() || 'https://facilitator.payai.network',
     claimKey: parseClaimKey(readFileSync(need(env, 'CHARTER_CLAIM_KEY_FILE'), 'utf8')),
     channelDir: join(need(env, 'CHARTER_DATA_DIR'), 'x402-channels'),
+    // Never verify a voucher against mirrored state alone: the facilitator's answer is what tells the
+    // door a payer asked to withdraw, and the door pays the host before it claims. 0 forces that sync
+    // on every voucher (seller.ts says what the field does).
+    onchainStateTtlMs: 0,
     ...cdpExact(env),
   };
 }

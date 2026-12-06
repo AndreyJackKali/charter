@@ -128,8 +128,12 @@ test('with the capped window, a channel idle past two days is claimed and refund
   // Unclaimed vouchers (15000 charged, 0 claimed) and unspent balance (100000 - 15000): both due.
   assert.deepEqual(selectClaimable([idleThreeDays], NOW, cappedIdleMs).map((c) => c.channelId), [idleThreeDays.channelId], 'claimable under the capped window');
   assert.deepEqual(selectRefundable([idleThreeDays], NOW, cappedIdleMs).map((c) => c.channelId), [idleThreeDays.channelId], 'refundable under the capped window');
-  // A channel idle for a day is still inside a day-long lease's window: not yet due, as intended.
+  // A channel idle for a day is still inside a day-long lease's window: its refund waits for the
+  // window, as intended. Its claim does not wait: selectClaimable's withdraw-deadline clause
+  // (quiet past withdrawDelay - two claim rounds) fires first, so a withdraw nobody synced cannot be
+  // finalized ahead of the claim. Claiming early only moves what the signed voucher already covers.
   const idleADay = channel({ lastRequestTimestamp: NOW - DAY_MS });
-  assert.deepEqual(selectClaimable([idleADay], NOW, cappedIdleMs), [], 'inside the two-day window: waits');
+  assert.deepEqual(selectClaimable([idleADay], NOW, cappedIdleMs).map((c) => c.channelId), [idleADay.channelId], 'claimable via the withdraw deadline, not the idle window');
+  assert.deepEqual(selectRefundable([idleADay], NOW, cappedIdleMs), [], 'inside the two-day window: the refund waits');
   assert.deepEqual(selectClaimable([idleADay], NOW, REFUND_IDLE_MS).map((c) => c.channelId), [idleADay.channelId], 'control: claimable under the default window');
 });

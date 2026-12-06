@@ -109,6 +109,21 @@ test('selectClaimable: a channel with vouchers past what is claimed is claimed o
   assert.deepEqual(selectClaimable([idle, busy, withdrawing, nothing], NOW), [idle, withdrawing]);
 });
 
+test('selectClaimable: a channel quiet past the withdraw delay minus two claim rounds is claimed even when the idle window is longer (an hourly lease)', () => {
+  // withdrawDelay 3600 s, claim rounds every 600 s: at 2400 s quiet the claim must go out this round,
+  // before the payer could finalize a withdraw the door never synced. The margin is two rounds, not
+  // one: selected at 2400 s, the claim is submitted by the next round (3000 s) at the latest — a full
+  // round before finalize opens at 3600 s. The hourly idle window is 7200 s.
+  const hourlyIdleMs = idleMsFor([3600]);
+  const atDeadline = channel({ lastRequestTimestamp: NOW - 2_400_000 });
+  const beforeDeadline = channel({ lastRequestTimestamp: NOW - 2_399_999 });
+  // 2999.999 s quiet was outside the old one-round margin (3000 s) and is inside the two-round one.
+  const insideWiderMargin = channel({ lastRequestTimestamp: NOW - 2_999_999 });
+  assert.deepEqual(selectClaimable([atDeadline], NOW, hourlyIdleMs), [atDeadline]);
+  assert.deepEqual(selectClaimable([beforeDeadline], NOW, hourlyIdleMs), []);
+  assert.deepEqual(selectClaimable([insideWiderMargin], NOW, hourlyIdleMs), [insideWiderMargin]);
+});
+
 test('x402Command settle moves claimed funds to payTo and prints the transaction', async () => {
   let settles = 0;
   const m: ClaimManager = { ...silent, settle: async () => { settles++; return { transaction: '0xsettle' }; } };
