@@ -397,9 +397,10 @@ export function doorApp(deps: DoorDeps): express.Express {
   /** A status the host just answered: kept for reads, and what it says of the host told to the registry. */
   const seen = (id: string, lease: Lease): void => {
     statuses.set(id, { lease, at: now() });
-    if (lease.state === 'done' || (lease.state === 'closed' && lease.closedReason === 'max_intervals')) outcome(id, 'finished');
-    else if (lease.state === 'closed' && lease.closedReason === 'boot_failed') outcome(id, 'host_failed');
     const rec = ledger.get(id);
+    // Only a lease the door paid a tick on can have run to completion; an unpaid open never credits a finish.
+    if ((rec?.ticksPaidToHost ?? 0) > 0 && (lease.state === 'done' || (lease.state === 'closed' && lease.closedReason === 'max_intervals'))) outcome(id, 'finished');
+    else if (lease.state === 'closed' && lease.closedReason === 'boot_failed') outcome(id, 'host_failed');
     const host = rec && registry.get(rec.offer.hostId);
     // A paid home lease running with its access published: the host's homes work.
     if (host && !host.homeTested && rec!.homeId && rec!.ticksPaidToHost > 0 && lease.state === 'running' && lease.access) registry.markHomeTested(host.hostId);

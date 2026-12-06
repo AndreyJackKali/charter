@@ -2593,6 +2593,46 @@ test('lease outcomes reach the host record: opened, finished once, host failures
   }
 });
 
+test('an unpaid lease reported done or max_intervals never credits finished or clears host failures', async () => {
+  const states = new Map<string, Partial<Lease>>();
+  const m = multiHost(
+    { status: async (id) => lease({ id, ...states.get(id) }) },
+    (n) => (n === 1 ? new HostError(500, 'boom') : undefined),
+  );
+  const registry = listedRegistry(mkdtempSync(join(tmpdir(), 'reg-')));
+  const d = await start(m.host, { api: m.api, registry });
+  const rec = () => registry.get(OFFER.hostId)!;
+  try {
+    // One real failed tick leaves consecutiveHostFailed at 1.
+    assert.equal((await d.post('/v1/rent', { urls: URLS })).status, 502);
+    assert.equal(rec().leases.finished, 0);
+    assert.equal(rec().leases.consecutiveHostFailed, 1);
+
+    // Free unpaid opens whose host claims done or max_intervals must not count as finished or reset consecutiveHostFailed.
+    for (const fakeEnd of [{ state: 'done' as const, outputParts: 1 }, { state: 'closed' as const, closedReason: 'max_intervals' as const }]) {
+      const open = await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+      assert.equal(open.status, 200);
+      const unpaidId = m.ids.at(-1)!;
+      states.set(unpaidId, fakeEnd);
+      assert.equal((await d.get(`/v1/leases/${unpaidId}`)).status, 200);
+      assert.equal(rec().leases.finished, 0, `unpaid ${fakeEnd.state} must not credit finished`);
+      assert.equal(rec().leases.consecutiveHostFailed, 1, 'unpaid lease must not clear consecutiveHostFailed');
+    }
+
+    // A genuinely paid lease that finishes does credit finished and clears consecutiveHostFailed.
+    assert.equal((await d.post('/v1/rent', { urls: URLS })).status, 200);
+    const paidId = m.ids.at(-1)!;
+    states.set(paidId, { state: 'done', outputParts: 1 });
+    d.clock.t += 5_000;
+    assert.equal((await d.get(`/v1/leases/${paidId}`)).status, 200);
+    assert.equal(rec().leases.finished, 1);
+    assert.equal(rec().intervalsPaid, 1);
+    assert.equal(rec().leases.consecutiveHostFailed, 0);
+  } finally {
+    d.close();
+  }
+});
+
 test('a tick the door cannot fund answers 503 capacity and is no host failure', async () => {
   const m = multiHost({}, (n) => (n === 2 ? new CapitalCapError(OFFER.hostId) : undefined));
   const registry = listedRegistry(mkdtempSync(join(tmpdir(), 'reg-')));
