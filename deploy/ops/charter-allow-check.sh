@@ -15,6 +15,8 @@ FILE="$HOME_DIR/data/health.json"
 STALE_MS="${ALLOW_STALE_MS:-600000}"
 alert=0; [ "${1:-}" = "--alert" ] && alert=1
 here="$(cd "$(dirname "$0")" && pwd)"
+# One failed cycle is often a door restart (the fund and the biller call the door): alert on the second in a row.
+export FAIL_AFTER="${ALLOW_FAIL_AFTER:-2}"
 title="Charter allow"
 
 if [ ! -r "$FILE" ]; then

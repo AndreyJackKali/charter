@@ -8,6 +8,9 @@
 # is kept in $CHARTER_OPS_STATE/<key>.state. A fail after an ok (or after no
 # state) sends an alert; a later fail is silent until REALERT_MINUTES have passed
 # (default 1440, one reminder a day); an ok after a fail sends a recovery.
+# FAIL_AFTER=<n> (default 1) waits for n fails in a row before the first alert, so a
+# check that fails once, as one does while a container restarts, says nothing; an ok
+# before the nth clears the count with no message.
 #
 # Channels, from /etc/charter-ops/env (deploy/ops/env.example):
 #   TELEGRAM_BOT_TOKEN_FILE + TELEGRAM_CHAT_ID   a Telegram DM through the bot
@@ -29,6 +32,7 @@ if [ -r "$ENV_FILE" ]; then
 fi
 STATE="${CHARTER_OPS_STATE:-/var/lib/charter-ops}"
 REALERT_MINUTES="${REALERT_MINUTES:-1440}"
+FAIL_AFTER="${FAIL_AFTER:-1}"
 mkdir -p "$STATE"
 
 key="${1:?usage: charter-alert.sh <key> ok|fail <title> [detail]}"
@@ -67,6 +71,15 @@ host="$(hostname -s 2>/dev/null || echo box)"
 now=$(date +%s)
 
 if [ "$new" = fail ]; then
+  if [ "$prev" != fail ] && [ "$FAIL_AFTER" -gt 1 ]; then
+    n=$(( $(cat "$stamp.pending" 2>/dev/null || echo 0) + 1 ))
+    if [ "$n" -lt "$FAIL_AFTER" ]; then
+      echo "$n" > "$stamp.pending"
+      log "fail $n of $FAIL_AFTER, no alert yet: $title | $detail"
+      exit 0
+    fi
+  fi
+  rm -f "$stamp.pending"
   if [ "$prev" != fail ]; then
     echo "fail" > "$stamp"; date +%s > "$stamp.since"; date +%s > "$stamp.alerted"
     log "DOWN (was $prev): $title | $detail"
@@ -87,6 +100,7 @@ down for $(( (now - since) / 60 )) min ($host, $(ts))"
     fi
   fi
 else
+  rm -f "$stamp.pending"
   if [ "$prev" = fail ]; then
     since=$(cat "$stamp.since" 2>/dev/null || echo "$now")
     echo "ok" > "$stamp"; rm -f "$stamp.since" "$stamp.alerted"

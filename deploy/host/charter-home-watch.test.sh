@@ -6,7 +6,11 @@
 # home whose lease has no access yet, a home in its grace minutes and one with no address,
 # and walks the misses: up, three downs (the third says fail), up again.
 # Part 2 runs the real public probe (nc, no fake) against this machine's own sshd on
-# 127.0.0.1:22 and against a closed port. Exits non-zero on the first wrong line.
+# 127.0.0.1:22 and against a closed port.
+# Part 3 sets HOME_WATCH_PAGE with a fake charter-alert.sh: a listed home's late tick and lapse
+# alert, an unlisted home's late tick says nothing and its lapse is one plain note, once, and a
+# lapse already alerted before the list was set is not said again. Exits non-zero at the end
+# if any line was wrong.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 watch="$here/charter-home-watch.sh"
@@ -79,6 +83,39 @@ echo '[{"homeId":"ffff6666ffff6666"},{"homeId":"gggg7777gggg7777"}]' > "$D/homes
 out=$(CHARTER_OPS_ENV=/nonexistent CHARTER_DATA_DIR="$D" CHARTER_OPS_STATE="$T/state2" HOME_ONION_RESTART=0 bash "$watch" | grep -E 'ssh|reach'); echo "$out"
 want "$out" '^ok ssh-ffff6666ffff6666 .*: SSH answers at 127\.0\.0\.1:22$' "real nc probe reads a live sshd banner"
 want "$out" '^miss ssh gggg7777: no SSH banner from 127\.0\.0\.1:1 \(1 of 3\)$' "real nc probe misses a closed port"
+
+echo "== part 3: HOME_WATCH_PAGE"
+D=$T/data3; mkdir -p "$D"
+late=$(( s + 600 ))000; gone=$(( s - 600 ))000; closedAt=$(( s - 590 ))000
+closedlease() { # closedlease <id> <homeId>
+  printf '{"id":"%s","homeId":"%s","state":"closed","closedReason":"missed_tick","paidIntervals":2,"paidThrough":%s,"createdAt":%s,"job":{"image":"charter-home"}}' "$1" "$2" "$gone" "$old"
+}
+latelease() { # latelease <id> <homeId>
+  printf '{"id":"%s","homeId":"%s","state":"running","paidIntervals":1,"paidThrough":%s,"createdAt":%s,"startedAt":%s,"job":{"image":"charter-home"}}' "$1" "$2" "$late" "$fresh" "$fresh"
+}
+{
+  echo '['
+  latelease p1 hhhh8888hhhh8888; echo ,
+  latelease p2 iiii9999iiii9999; echo ,
+  closedlease p3 jjjj0000jjjj0000; echo ,
+  closedlease p4 kkkk1111kkkk1111; echo ,
+  closedlease p5 llll2222llll2222
+  echo ']'
+} > "$D/leases.json"
+echo "[{\"homeId\":\"hhhh8888hhhh8888\"},{\"homeId\":\"iiii9999iiii9999\"},{\"homeId\":\"jjjj0000jjjj0000\",\"lastClosedAt\":$closedAt},{\"homeId\":\"kkkk1111kkkk1111\",\"lastClosedAt\":$closedAt},{\"homeId\":\"llll2222llll2222\",\"lastClosedAt\":$closedAt}]" > "$D/homes.json"
+printf '#!/bin/sh\necho "$1 $2 $3" >> %s/alerts\n' "$T" > "$T/fakealert"; chmod +x "$T/fakealert"
+mkdir -p "$T/state3"; echo fail > "$T/state3/lapsed-llll2222llll2222.state"
+run3() { CHARTER_OPS_ENV=/nonexistent CHARTER_DATA_DIR="$D" CHARTER_OPS_STATE="$T/state3" CHARTER_ALERT="$T/fakealert" HOME_ONION_RESTART=0 HOME_ONION_PROBE="$T/up" HOME_WATCH_PAGE="hhhh8888,jjjj0000jjjj0000" bash "$watch" --alert; }
+out=$(run3); echo "$out"
+a=$(cat "$T/alerts" 2>/dev/null); echo "-- alerts:"; echo "$a"
+want "$a" '^home-hhhh8888hhhh8888 fail Charter home hhhh8888 lapses in' "listed home's late tick alerts"
+want "$out" '^quiet home-iiii9999iiii9999: ' "unlisted home's late tick is quiet"
+want "$a" '^lapsed-jjjj0000jjjj0000 fail Charter home jjjj0000 lapsed$' "listed home's lapse alerts (full id in the list)"
+want "$a" '^left-kkkk1111kkkk1111 event Charter renter left home kkkk1111$' "unlisted home's lapse is one plain note"
+want "$out" '^quiet left-llll2222llll2222: already alerted as lapsed$' "a lapse alerted before the list is not said again"
+if printf '%s\n' "$a" | grep -qE 'iiii9999|llll2222|^lapsed-kkkk'; then echo "  FAIL: an unlisted home alerted"; fails=$((fails + 1)); else echo "  pass: no alert for unlisted homes"; fi
+: > "$T/alerts"; out=$(run3)
+if printf '%s\n' "$(cat "$T/alerts")" | grep -q '^left-'; then echo "  FAIL: the note was sent twice"; fails=$((fails + 1)); else echo "  pass: the note is sent once"; fi
 
 echo
 if [ "$fails" = 0 ]; then echo "ok"; else echo "FAILED: $fails"; exit 1; fi

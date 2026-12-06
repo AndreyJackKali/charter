@@ -40,11 +40,17 @@
 # home-<homeId> (one message when it is late, one when a tick lands), the lapse under
 # lapsed-<homeId> (one message; a re-open clears it without a second "recovered").
 # Without --alert, one line a home.
+# HOME_WATCH_PAGE (homeIds or their first 8 characters, separated by spaces or commas) names
+# the homes whose late tick and lapse are alerts: the operator's own homes, which must not
+# lapse. Set, every other home's late tick says nothing and its lapse is one plain line,
+# not an alert, under left-<homeId>: a renter who stops paying is ordinary business. Unset,
+# every home alerts as before. Reachability (ssh-, onion-) alerts for every home either way:
+# a paying tenant who cannot log in is a fault.
 # On 2026-11-16 Edison's home lapsed at 02:48Z and nobody knew for 14 hours.
 #
 # Config: $CHARTER_OPS_ENV (default ~/.config/charter/ops.env), the same keys
 # charter-alert.sh reads (TELEGRAM_BOT_TOKEN_FILE + TELEGRAM_CHAT_ID, or NTFY_URL),
-# plus CHARTER_DATA_DIR, HOME_LAPSE_WARN_MINUTES, HOME_ONION_GRACE_MINUTES, HOME_ONION_MISSES, HOME_ONION_RESTART,
+# plus CHARTER_DATA_DIR, HOME_WATCH_PAGE, HOME_LAPSE_WARN_MINUTES, HOME_ONION_GRACE_MINUTES, HOME_ONION_MISSES, HOME_ONION_RESTART,
 # HOME_ONION_PROBE (a command given the host and port, onion or public, which must print the
 # SSH banner: for tests) and HOME_WATCH_SKIP (homeIds or their
 # first 8 characters, separated by spaces or commas: homes that never alert, such as
@@ -68,6 +74,7 @@ DATA="${CHARTER_DATA_DIR:-$HOME/.local/share/charter}"
 WARN="${HOME_LAPSE_WARN_MINUTES:-20}"
 RETENTION_DAYS="${HOME_RETENTION_DAYS:-7}"
 SKIP="$(printf '%s' "${HOME_WATCH_SKIP:-}" | tr ',' ' ')"
+PAGE="$(printf '%s' "${HOME_WATCH_PAGE:-}" | tr ',' ' ')"
 ONION_GRACE="${HOME_ONION_GRACE_MINUTES:-15}"
 ONION_RESTART="${HOME_ONION_RESTART:-0}"
 ONION_MISSES="${HOME_ONION_MISSES:-3}"
@@ -93,7 +100,17 @@ say() { # say <key> ok|fail <title> <detail> [realert minutes]
   echo "$2 $1 $3: $4"
   if [ "$alert" = 1 ]; then REALERT_MINUTES="${5:-${REALERT_MINUTES:-1440}}" "$ALERT" "$1" "$2" "$3" "$4"; fi
 }
-forget() { rm -f "$CHARTER_OPS_STATE/$1.state" "$CHARTER_OPS_STATE/$1.state.since" "$CHARTER_OPS_STATE/$1.state.alerted" "$CHARTER_OPS_STATE/$1.misses"; }
+forget() { rm -f "$CHARTER_OPS_STATE/$1.state" "$CHARTER_OPS_STATE/$1.state.since" "$CHARTER_OPS_STATE/$1.state.alerted" "$CHARTER_OPS_STATE/$1.state.pending" "$CHARTER_OPS_STATE/$1.misses"; }
+# pages <homeId>: whether this home's late tick and lapse are alerts (HOME_WATCH_PAGE unset: all).
+pages() { [ -z "$PAGE" ] && return 0; case " $PAGE " in *" $1 "*|*" ${1:0:8} "*) return 0 ;; esac; return 1; }
+# note <key> <title> <detail>: one plain message, once per key (no red, no recovery).
+note() {
+  echo "note $1 $2: $3"
+  [ "$alert" = 1 ] || return 0
+  [ -e "$CHARTER_OPS_STATE/$1.state" ] && return 0
+  echo sent > "$CHARTER_OPS_STATE/$1.state"
+  "$ALERT" "$1" event "$2" "$3"
+}
 
 # The SSH banner of <host> <port>: a public address directly, an onion through an anon's SOCKS
 # port (the toon node's, which changes at every `toon up`, else charter-anon's loopback one).
@@ -157,8 +174,11 @@ while IFS=$'\t' read -r home lease state reason through paid image closed starte
   case "$state" in
     running)
       # Open again: the lapse is over, and the recovery below is the one message about it.
-      [ "$alert" = 1 ] && forget "lapsed-$home"
-      if [ "$left" -lt "$WARN" ]; then
+      [ "$alert" = 1 ] && forget "lapsed-$home" && forget "left-$home"
+      if ! pages "$home"; then
+        [ "$alert" = 1 ] && forget "home-$home"
+        echo "quiet home-$home: paid through $(utc "$through") ($left min), lease ${lease:0:8}, $image"
+      elif [ "$left" -lt "$WARN" ]; then
         say "home-$home" fail "Charter home $short lapses in $left min" "no tick has arrived: paid through $(utc "$through"), lease ${lease:0:8}, $image, $paid intervals so far. The tenant's renew is late (it pays 30 min early)."
       else
         say "home-$home" ok "Charter home $short" "paid through $(utc "$through") ($left min), lease ${lease:0:8}, $image"
@@ -167,8 +187,14 @@ while IFS=$'\t' read -r home lease state reason through paid image closed starte
     closed)
       if [ "$reason" = missed_tick ]; then
         kept=$(( closed + RETENTION_DAYS * 86400 ))
+        if ! pages "$home"; then
+          # A lapse already alerted under lapsed- (before HOME_WATCH_PAGE was set) is not said twice.
+          [ -e "$CHARTER_OPS_STATE/lapsed-$home.state" ] && { echo "quiet left-$home: already alerted as lapsed"; continue; }
+          note "left-$home" "Charter renter left home $short" "paid $paid intervals (lease ${lease:0:8}, $image), closed missed_tick at $(utc "$through"). Not a fault. Disk kept until $(utc "$kept"); an open with the same keys brings it back."
+        else
         # Once, not daily: the first alert is the news.
         say "lapsed-$home" fail "Charter home $short lapsed" "closed missed_tick at $(utc "$through") after $paid intervals (lease ${lease:0:8}, $image). Disk and onion kept until $(utc "$kept"); an open with the same keys brings it back." 100000
+        fi
       else
         echo "skip $home closed $reason"
       fi ;;
@@ -178,7 +204,7 @@ done <<< "$rows"
 
 # A home the sweep removed has nothing left to say: drop its state, with no "recovered".
 if [ "$alert" = 1 ]; then
-  for f in "$CHARTER_OPS_STATE"/home-*.state "$CHARTER_OPS_STATE"/lapsed-*.state "$CHARTER_OPS_STATE"/onion-*.state "$CHARTER_OPS_STATE"/ssh-*.state; do
+  for f in "$CHARTER_OPS_STATE"/home-*.state "$CHARTER_OPS_STATE"/lapsed-*.state "$CHARTER_OPS_STATE"/left-*.state "$CHARTER_OPS_STATE"/onion-*.state "$CHARTER_OPS_STATE"/ssh-*.state; do
     [ -e "$f" ] || continue
     key="${f##*/}"; key="${key%.state}"; id="${key#*-}"
     case " $seen " in *" $id "*) ;; *) forget "$key" ;; esac
