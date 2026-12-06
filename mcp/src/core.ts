@@ -132,25 +132,33 @@ export function price(raw: unknown): bigint {
 }
 
 /**
- * Reserves `micro` against today's cap, then runs `pay` with `micro` as the most it may sign. The
- * reservation is given back only when nothing was signed, or the signed payment was refused with a 402.
+ * Reserves `micro` (or up to `ceiling` when today's remaining cap permits) against today's cap, then runs `pay`
+ * with the reserved amount as the most it may sign. The reservation is given back only when nothing was signed,
+ * or the signed payment was refused with a 402.
  */
-async function capped(d: Deps, micro: bigint, pay: (limit: bigint) => Promise<Answer>): Promise<{ answer: Answer; day: string }> {
+async function capped(
+  d: Deps,
+  micro: bigint,
+  pay: (limit: bigint) => Promise<Answer>,
+  ceiling: bigint = micro,
+): Promise<{ answer: Answer; day: string; reserved: bigint }> {
   const today = day(d.now());
-  if (!d.spend.reserve(today, micro)) {
+  const left = d.spend.maxDay - d.spend.spent(today);
+  const reserved = ceiling > micro && left >= micro ? (left < ceiling ? left : ceiling) : micro;
+  if (!d.spend.reserve(today, reserved)) {
     throw new CapError(
       `the day's cap is reached: ${microToUsdc(d.spend.spent(today))} of ${microToUsdc(d.spend.maxDay)} USDC spent today (UTC) and this call costs ${microToUsdc(micro)}. The operator raises it with CHARTER_MAX_USDC_PER_DAY.`,
     );
   }
   let r: Answer;
   try {
-    r = await pay(micro);
+    r = await pay(reserved);
   } catch (e) {
-    if (e instanceof PayError && !e.signed) d.spend.release(today, micro);
+    if (e instanceof PayError && !e.signed) d.spend.release(today, reserved);
     throw e;
   }
-  if (r.status !== 200 && (r.signed === false || (r.status === 402 && !r.tx))) d.spend.release(today, micro);
-  return { answer: r, day: today };
+  if (r.status !== 200 && (r.signed === false || (r.status === 402 && !r.tx))) d.spend.release(today, reserved);
+  return { answer: r, day: today, reserved };
 }
 
 export interface Offer {
@@ -259,8 +267,13 @@ export async function rent(d: Deps, job: Job, referral?: string | null): Promise
   if (cost > d.maxHour) {
     throw new CapError(`one interval costs ${microToUsdc(cost)} USDC, over this server's cap of ${microToUsdc(d.maxHour)} (CHARTER_MAX_USDC_PER_HOUR). Nothing was paid.`);
   }
-  const reserveCost = 'home' in job ? homeReserveCeiling(offersRes.body, job, cost, d.maxHour) : cost;
-  const { answer: r, day: reservedDay } = await capped(d, reserveCost, (limit) => pay('/v1/rent', { ...job, offerId: offer.offerId, ...(ref ? { referral: ref } : {}) }, limit));
+  const ceiling = 'home' in job ? homeReserveCeiling(offersRes.body, job, cost, d.maxHour) : cost;
+  const { answer: r, day: reservedDay, reserved: reserveCost } = await capped(
+    d,
+    cost,
+    (limit) => pay('/v1/rent', { ...job, offerId: offer.offerId, ...(ref ? { referral: ref } : {}) }, limit),
+    ceiling,
+  );
   if (r.status !== 200 || !LEASE_ID.test(String(r.body?.leaseId))) throw refusal('the rent', r);
   const settledOffer = r.body?.offer as { offerId?: unknown; tickPrice?: unknown } | undefined;
   const actualOfferId = typeof settledOffer?.offerId === 'string' && settledOffer.offerId.length > 0 ? settledOffer.offerId : offer.offerId;

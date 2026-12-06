@@ -199,6 +199,40 @@ test('renting a returning home succeeds when the door pins it to a dearer listed
   assert.equal(r2.offerId, 'host:cheap');
   assert.equal(r2.paidUsdc, '0.005');
   assert.equal(fresh.spend.spent('2026-11-18'), 5000n);
+
+  // Tight remaining day budget (6000 left: >= cheap 5000, < ceiling 9000): reservation clamps to 6000 so a
+  // fresh home at 5000 still succeeds while a returning home pinned to 9000 is refused without signing.
+  let tightLimit = 0n;
+  const tightFresh = fake(routes, () => ({
+    status: 200,
+    paid: 5000n,
+    body: { leaseId: ID, state: 'running', paidIntervals: 1, paidThrough: Date.UTC(2026, 10, 18, 13), offer: cheap },
+    tx: '0xtight',
+  }), { maxHour: 10_000n, maxDay: 10_000n });
+  tightFresh.spend.reserve('2026-11-18', 4000n);
+  const origTightPay = tightFresh.pay!;
+  tightFresh.pay = async (path, json, limit) => {
+    tightLimit = limit;
+    return origTightPay(path, json, limit);
+  };
+  const r3 = await rent(tightFresh, { home: { sshKeys: ['ssh-ed25519 AAAA three'] } });
+  assert.equal(tightLimit, 6000n);
+  assert.equal(r3.offerId, 'host:cheap');
+  assert.equal(r3.paidUsdc, '0.005');
+  assert.equal(tightFresh.spend.spent('2026-11-18'), 9000n);
+
+  const tightPinned = fake(routes, () => {
+    throw new PayError('no payment option within limit', false);
+  }, { maxHour: 10_000n, maxDay: 10_000n });
+  tightPinned.spend.reserve('2026-11-18', 4000n);
+  await assert.rejects(rent(tightPinned, { home: { sshKeys: ['ssh-ed25519 AAAA four'] } }), /no payment option within limit/);
+  assert.equal(tightPinned.spend.spent('2026-11-18'), 4000n);
+
+  // When even firstFitOffer (5000) exceeds remaining day budget (1000 left), CapError names 0.005 without sending.
+  await assert.rejects(
+    rent(tightFresh, { home: { sshKeys: ['ssh-ed25519 AAAA five'] } }),
+    (e) => e instanceof CapError && /0.009 of 0.01 USDC spent today.*costs 0.005/.test(e.message),
+  );
 });
 
 test('a price over the hourly cap is refused before anything is sent', async () => {
