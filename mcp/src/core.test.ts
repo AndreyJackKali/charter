@@ -162,6 +162,45 @@ test('rent pays one interval on the first fitting offer and books it against the
   assert.equal(d.spend.spent('2026-11-18'), 7000n);
 });
 
+test('renting a returning home succeeds when the door pins it to a dearer listed host within maxHour, and releases unused reservation when opened cheaper', async () => {
+  const cheap = { ...OFFER, offerId: 'host:cheap', tickPrice: '5000', home: { slots: 1, free: 1 } };
+  const pinned = { ...OFFER, offerId: 'host:pinned', tickPrice: '9000', home: { slots: 1, free: 1 } };
+  const routes = { '/v1/offers': { status: 200, body: [cheap, pinned] } };
+
+  // Returning home: the door prices the 402 at host:pinned (9000), above firstFitOffer's 5000.
+  let askedLimit = 0n;
+  const returning = fake(routes, (_path, _json) => {
+    if (askedLimit < 9000n) throw new PayError('no payment option within limit', false);
+    return {
+      status: 200,
+      paid: 9000n,
+      body: { leaseId: ID, state: 'running', paidIntervals: 1, paidThrough: Date.UTC(2026, 10, 18, 13), offer: pinned },
+      tx: '0xpinned',
+    };
+  }, { maxHour: 10_000n });
+  const origPay = returning.pay!;
+  returning.pay = async (path, json, limit) => {
+    askedLimit = limit;
+    return origPay(path, json, limit);
+  };
+  const r1 = await rent(returning, { home: { sshKeys: ['ssh-ed25519 AAAA one'] } });
+  assert.equal(r1.offerId, 'host:pinned');
+  assert.equal(r1.paidUsdc, '0.009');
+  assert.equal(returning.spend.spent('2026-11-18'), 9000n);
+
+  // Fresh home: the door opens on host:cheap (5000); the excess 4000 reservation is released back to the day's book.
+  const fresh = fake(routes, () => ({
+    status: 200,
+    paid: 5000n,
+    body: { leaseId: ID, state: 'running', paidIntervals: 1, paidThrough: Date.UTC(2026, 10, 18, 13), offer: cheap },
+    tx: '0xcheap',
+  }), { maxHour: 10_000n });
+  const r2 = await rent(fresh, { home: { sshKeys: ['ssh-ed25519 AAAA two'] } });
+  assert.equal(r2.offerId, 'host:cheap');
+  assert.equal(r2.paidUsdc, '0.005');
+  assert.equal(fresh.spend.spent('2026-11-18'), 5000n);
+});
+
 test('a price over the hourly cap is refused before anything is sent', async () => {
   const d = fake({ '/v1/offers': offers }, rentOk, { maxHour: 6999n });
   await assert.rejects(rent(d, { python: { script: 'x' } }), (e) => e instanceof CapError && /over this server's cap of 0.006999/.test(e.message));

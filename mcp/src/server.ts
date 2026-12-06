@@ -237,11 +237,25 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
    * Every request this server makes: to the door's own origin only, never following a redirect (a
    * redirect could carry a signed payment to another host), and never waiting for ever.
    */
-  const guarded = (ms: number, onSend?: (signed: boolean) => void): typeof fetch =>
+  const signedMicro = (req: Request): bigint | undefined => {
+    const h = req.headers.get('payment-signature') ?? req.headers.get('x-payment');
+    if (!h) return undefined;
+    try {
+      const p = JSON.parse(Buffer.from(h, 'base64').toString('utf8')) as {
+        accepted?: { amount?: unknown };
+        payload?: { authorization?: { value?: unknown } };
+      };
+      const raw = p.payload?.authorization?.value ?? p.accepted?.amount;
+      return typeof raw === 'string' && /^\d{1,15}$/.test(raw) ? BigInt(raw) : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const guarded = (ms: number, onSend?: (signed: boolean, micro?: bigint) => void): typeof fetch =>
     (async (input: RequestInfo | URL, init?: RequestInit) => {
       const req = new Request(input, init);
       if (new URL(req.url).origin !== origin) throw new Error(`refusing a request to ${new URL(req.url).origin}: this server talks to ${origin} only`);
-      onSend?.(req.headers.has('payment-signature') || req.headers.has('x-payment'));
+      onSend?.(req.headers.has('payment-signature') || req.headers.has('x-payment'), signedMicro(req));
       return fetchFn(new Request(req, { redirect: 'error', signal: AbortSignal.timeout(ms) }));
     }) as typeof fetch;
 
@@ -272,13 +286,17 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
 
   const pay = async (path: string, json: unknown, limit: bigint): Promise<Answer> => {
     let signed = false;
+    let paid: bigint | undefined;
     let res: Response;
     let parsed: any;
     try {
       const to = await payTo();
       // One client a call, so each signs at most what this call reserved (and never over the hourly cap).
       const paidFetch = wrapFetchWithPaymentFromConfig(
-        guarded(PAY_TIMEOUT_MS, (s) => void (signed ||= s)),
+        guarded(PAY_TIMEOUT_MS, (s, m) => {
+          signed ||= s;
+          if (m !== undefined) paid = m;
+        }),
         {
           schemes: [{ network: BASE, client: new ExactEvmScheme(account!) }],
           policies: [onlyDoorExact(to, limit < o.maxHour ? limit : o.maxHour)],
@@ -293,7 +311,7 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
         signed,
       );
     }
-    const out: Answer = { status: res.status, body: parsed, signed };
+    const out: Answer = { status: res.status, body: parsed, signed, ...(paid !== undefined ? { paid } : {}) };
     const receipt = res.headers.get('payment-response');
     if (receipt) {
       try {

@@ -39,6 +39,8 @@ export interface Answer {
   reason?: string;
   /** A paid call only: whether a signed payment left this machine. Absent counts as signed. */
   signed?: boolean;
+  /** Micro-USDC the signed payment carried, read off the outgoing payment header. */
+  paid?: bigint;
 }
 
 /** A paid call that failed without an answer. `signed` says whether a signed payment had already left. */
@@ -133,7 +135,7 @@ export function price(raw: unknown): bigint {
  * Reserves `micro` against today's cap, then runs `pay` with `micro` as the most it may sign. The
  * reservation is given back only when nothing was signed, or the signed payment was refused with a 402.
  */
-async function capped(d: Deps, micro: bigint, pay: (limit: bigint) => Promise<Answer>): Promise<Answer> {
+async function capped(d: Deps, micro: bigint, pay: (limit: bigint) => Promise<Answer>): Promise<{ answer: Answer; day: string }> {
   const today = day(d.now());
   if (!d.spend.reserve(today, micro)) {
     throw new CapError(
@@ -148,7 +150,7 @@ async function capped(d: Deps, micro: bigint, pay: (limit: bigint) => Promise<An
     throw e;
   }
   if (r.status !== 200 && (r.signed === false || (r.status === 402 && !r.tx))) d.spend.release(today, micro);
-  return r;
+  return { answer: r, day: today };
 }
 
 export interface Offer {
@@ -173,18 +175,40 @@ const IMAGE_OF = (job: Job): string =>
  * home, with a free slot. When every offer that runs the job is over the cap, the first of those, so rent can say
  * what it costs.
  */
-export async function firstFitOffer(d: Pick<Deps, 'get' | 'maxHour'>, job: Job): Promise<Offer> {
-  const r = await d.get('/v1/offers');
-  if (r.status !== 200 || !Array.isArray(r.body)) throw new Error(`GET /v1/offers answered ${r.status}: cannot read the price, nothing paid`);
+function pickFitOffer(list: unknown[], job: Job, maxHour: bigint): Offer {
   const image = IMAGE_OF(job);
-  const usable = (r.body as Offer[]).filter(
+  const usable = (list as Offer[]).filter(
     (o) =>
       Array.isArray(o?.images) && o.images.includes(image) && /^\d{1,12}$/.test(String(o.tickPrice)) && BigInt(o.tickPrice) > 0n &&
       (o.record as { funding?: unknown } | undefined)?.funding !== 'waiting' &&
       !('home' in job && (o.home as { free?: unknown } | undefined)?.free === 0),
   );
-  if (usable.length === 0) throw new Error(`no machine on sale runs ${image} right now (GET /v1/offers lists ${r.body.length}). Try again later; nothing was paid.`);
-  return usable.find((o) => BigInt(o.tickPrice) <= d.maxHour) ?? usable[0]!;
+  if (usable.length === 0) throw new Error(`no machine on sale runs ${image} right now (GET /v1/offers lists ${list.length}). Try again later; nothing was paid.`);
+  return usable.find((o) => BigInt(o.tickPrice) <= maxHour) ?? usable[0]!;
+}
+
+/**
+ * The highest listed tickPrice <= maxHour on any funded host that runs this home image, so a returning home
+ * pinned to another listed host can be paid. Deliberately does not skip `home.free === 0`: a pinned host
+ * whose cached `/v1/offers` entry still shows `free: 0` after the previous lease closed still opens the home.
+ */
+function homeReserveCeiling(list: unknown[], job: Job, fallback: bigint, maxHour: bigint): bigint {
+  const image = IMAGE_OF(job);
+  let top = fallback;
+  for (const o of list as Offer[]) {
+    if (!Array.isArray(o?.images) || !o.images.includes(image)) continue;
+    if ((o.record as { funding?: unknown } | undefined)?.funding === 'waiting') continue;
+    if (!/^\d{1,12}$/.test(String(o.tickPrice))) continue;
+    const p = BigInt(o.tickPrice);
+    if (p > top && p <= maxHour) top = p;
+  }
+  return top;
+}
+
+export async function firstFitOffer(d: Pick<Deps, 'get' | 'maxHour'>, job: Job): Promise<Offer> {
+  const r = await d.get('/v1/offers');
+  if (r.status !== 200 || !Array.isArray(r.body)) throw new Error(`GET /v1/offers answered ${r.status}: cannot read the price, nothing paid`);
+  return pickFitOffer(r.body, job, d.maxHour);
 }
 
 function needWallet(d: Deps): NonNullable<Deps['pay']> {
@@ -228,17 +252,24 @@ export function referralArg(referral: unknown): string {
 export async function rent(d: Deps, job: Job, referral?: string | null): Promise<Rented> {
   const ref = referral === undefined || referral === null ? undefined : referralArg(referral);
   const pay = needWallet(d);
-  const offer = await firstFitOffer(d, job);
+  const offersRes = await d.get('/v1/offers');
+  if (offersRes.status !== 200 || !Array.isArray(offersRes.body)) throw new Error(`GET /v1/offers answered ${offersRes.status}: cannot read the price, nothing paid`);
+  const offer = pickFitOffer(offersRes.body, job, d.maxHour);
   const cost = price(offer.tickPrice);
   if (cost > d.maxHour) {
     throw new CapError(`one interval costs ${microToUsdc(cost)} USDC, over this server's cap of ${microToUsdc(d.maxHour)} (CHARTER_MAX_USDC_PER_HOUR). Nothing was paid.`);
   }
-  const r = await capped(d, cost, (limit) => pay('/v1/rent', { ...job, offerId: offer.offerId, ...(ref ? { referral: ref } : {}) }, limit));
+  const reserveCost = 'home' in job ? homeReserveCeiling(offersRes.body, job, cost, d.maxHour) : cost;
+  const { answer: r, day: reservedDay } = await capped(d, reserveCost, (limit) => pay('/v1/rent', { ...job, offerId: offer.offerId, ...(ref ? { referral: ref } : {}) }, limit));
   if (r.status !== 200 || !LEASE_ID.test(String(r.body?.leaseId))) throw refusal('the rent', r);
+  const settledOffer = r.body?.offer as { offerId?: unknown; tickPrice?: unknown } | undefined;
+  const actualOfferId = typeof settledOffer?.offerId === 'string' && settledOffer.offerId.length > 0 ? settledOffer.offerId : offer.offerId;
+  const settled = r.paid !== undefined && r.paid > 0n && r.paid <= reserveCost ? r.paid : reserveCost;
+  if (settled < reserveCost) d.spend.release(reservedDay, reserveCost - settled);
   return {
     leaseId: r.body.leaseId,
-    offerId: offer.offerId,
-    paidUsdc: microToUsdc(cost),
+    offerId: actualOfferId,
+    paidUsdc: microToUsdc(settled),
     paidThrough: iso(r.body.paidThrough),
     ...(r.tx ? { tx: r.tx } : {}),
   };
@@ -428,7 +459,7 @@ export async function extend(d: Deps, leaseId: string, hours: number): Promise<E
   for (; paid < hours; paid++, index++) {
     let r: Answer;
     try {
-      r = await capped(d, cost, (limit) => pay(`/v1/leases/${leaseId}/ticks`, { index }, limit));
+      ({ answer: r } = await capped(d, cost, (limit) => pay(`/v1/leases/${leaseId}/ticks`, { index }, limit)));
     } catch (e) {
       if (paid === 0) throw e;
       stopped = (e as Error).message;

@@ -138,6 +138,44 @@ test('a 402 that asks more than the price read beforehand is never signed, even 
   assert.equal(fileSpendBook(o.spendFile, o.maxDay).spent(today()), 0n);
 });
 
+test('charter_rent_home pays a returning home pinned to a dearer listed host within maxHour, books only what was signed when cheaper, and refuses above the listed home ceiling', async () => {
+  const cheap = { ...OFFER, offerId: 'host:cheap', tickPrice: '5000', home: { diskGiB: 2, retentionDays: 7, slots: 2, free: 1 } };
+  const pinned = { ...OFFER, offerId: 'host:pinned', tickPrice: '9000', home: { diskGiB: 2, retentionDays: 7, slots: 2, free: 1 } };
+  const keys = ['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeFakeFakeFakeFakeFakeFakeFakeFakeFakeFake me'];
+
+  // Returning home pinned to host:pinned (9000 > cheap's 5000).
+  const o1 = options({ maxHour: 10_000n });
+  const d1 = door({ '/v1/offers': [cheap, pinned] }, {
+    ask: '9000',
+    onPaid: () => new Response(JSON.stringify({ leaseId: ID, state: 'running', paidIntervals: 1, paidThrough: Date.now() + 3_600_000, offer: pinned }), { status: 200 }),
+  });
+  const r1 = await (await connect(o1, d1.fetchFn)).call('charter_rent_home', { sshKeys: keys });
+  assert.equal(r1.isError, false, r1.text);
+  assert.equal(JSON.parse(r1.text).offerId, 'host:pinned');
+  assert.equal(JSON.parse(r1.text).paidUsdc, '0.009');
+  assert.equal(fileSpendBook(o1.spendFile, o1.maxDay).spent(today()), 9000n);
+
+  // Fresh home opened on host:cheap (5000), even if the door's JSON body lies and claims tickPrice '1000': booked from the signed payment header (5000).
+  const o2 = options({ maxHour: 10_000n });
+  const d2 = door({ '/v1/offers': [cheap, pinned] }, {
+    ask: '5000',
+    onPaid: () => new Response(JSON.stringify({ leaseId: ID, state: 'running', paidIntervals: 1, paidThrough: Date.now() + 3_600_000, offer: { ...cheap, tickPrice: '1000' } }), { status: 200 }),
+  });
+  const r2 = await (await connect(o2, d2.fetchFn)).call('charter_rent_home', { sshKeys: keys });
+  assert.equal(r2.isError, false, r2.text);
+  assert.equal(JSON.parse(r2.text).offerId, 'host:cheap');
+  assert.equal(JSON.parse(r2.text).paidUsdc, '0.005');
+  assert.equal(fileSpendBook(o2.spendFile, o2.maxDay).spent(today()), 5000n);
+
+  // A 402 asking 9500 (under maxHour 10000, but above every listed home offer's 9000) is still refused without signing.
+  const o3 = options({ maxHour: 10_000n });
+  const d3 = door({ '/v1/offers': [cheap, pinned] }, { ask: '9500' });
+  const r3 = await (await connect(o3, d3.fetchFn)).call('charter_rent_home', { sshKeys: keys });
+  assert.equal(r3.isError, true);
+  assert.deepEqual(d3.seen.signed, []);
+  assert.equal(fileSpendBook(o3.spendFile, o3.maxDay).spent(today()), 0n);
+});
+
 test('a 402 that names another payee is never signed', async () => {
   // The door says one payee at /v1/door and asks for another in the 402.
   const d = door({ '/v1/offers': [OFFER] });
