@@ -6,7 +6,7 @@ import { signDoorRequest } from '../door-auth.js';
 import { stubGate } from '../door/x402.js';
 import { onJobExit } from '../lease.js';
 import type { JobSpec, Offer } from '../types.js';
-import type { TestHooks } from '../x402/seller.js';
+import type { Gate, TestHooks } from '../x402/seller.js';
 import { hostHttpApp } from './http.js';
 import type { Runner } from './runner.js';
 import { LeaseStore } from './store.js';
@@ -38,19 +38,19 @@ function fakeRunner(output: Buffer = Buffer.alloc(0)) {
     retireHome: async () => undefined,
     homeAccess: async () => null,
     removeHome: async () => undefined,
-    writePaidThrough: async () => undefined,
+    writePaidThrough: async (homeId, at) => void calls.push(`paid-through ${homeId} ${at}`),
   };
   return { r, calls };
 }
 
-async function setup(output?: Buffer) {
+async function setup(output?: Buffer, gate?: Gate) {
   const store = new LeaseStore();
   const { r, calls } = fakeRunner(output);
   const gated: string[] = [];
   const hooks: TestHooks = { onGate: (id) => void gated.push(id) };
   const app = hostHttpApp({
     store, runner: r, offer: OFFER, now: () => T0, log: () => undefined,
-    door: () => DOOR.address, origin: () => ORIGIN, tickGate: stubGate(() => OFFER.tickPrice, hooks), offerJson: () => OFFER_JSON,
+    door: () => DOOR.address, origin: () => ORIGIN, tickGate: gate ?? stubGate(() => OFFER.tickPrice, hooks), offerJson: () => OFFER_JSON,
   });
   const server = app.listen(0, '127.0.0.1');
   await new Promise((res) => server.once('listening', res));
@@ -195,6 +195,74 @@ test('POST /v1/leases/:id/web on a lease that is over answers 409 not_live and c
     t.store.put({ id: LID, offerId: 'o1', job: HOME_JOB, state: 'closed', closedReason: 'missed_tick', createdAt: T0, paidIntervals: 0, homeId: 'a'.repeat(16) });
     assert.deepEqual(await t.signed('POST', `/v1/leases/${LID}/web`, { web: false }), { status: 409, body: { error: 'not_live' } });
     assert.equal('WEB' in t.store.get(LID)!.job.args, false);
+  } finally {
+    t.done();
+  }
+});
+
+/**
+ * A tick gate whose settlement fails, as the x402 middleware answers one: the handler runs and answers, and
+ * its answer is then replaced by 402 with an empty body.
+ */
+const unsettled: Gate = (_req, res, next) => {
+  const json = res.json.bind(res);
+  res.json = ((_body: unknown) => {
+    res.json = json;
+    return res.status(402).json({});
+  }) as typeof res.json;
+  next();
+};
+
+/** The undo runs once the answer is out: wait for the store to show it. */
+async function until(ok: () => boolean): Promise<void> {
+  for (let i = 0; i < 100 && !ok(); i++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(ok(), 'the undo did not happen');
+}
+
+test('a first tick whose payment does not settle is undone: the job is stopped and the lease closes unpaid', async () => {
+  const t = await setup(undefined, unsettled);
+  try {
+    const open = await t.signed('POST', '/v1/leases', { job: JOB });
+    const leaseId = open.body.leaseId as string;
+    const tick = await t.signed('POST', `/v1/leases/${leaseId}/ticks`, { index: 0 });
+    assert.equal(tick.status, 402, 'the door is told the payment did not settle');
+    await until(() => t.store.get(leaseId)!.state === 'closed');
+    const l = t.store.get(leaseId)!;
+    assert.equal(l.closedReason, 'missed_tick');
+    assert.equal(l.paidIntervals, 0, 'no interval was paid');
+    assert.equal(l.paidThrough, undefined);
+    assert.deepEqual(t.calls, [`create ${leaseId}`, `start ${leaseId}`, `stop ${leaseId}`]);
+  } finally {
+    t.done();
+  }
+});
+
+test('a later tick whose payment does not settle is undone: the lease runs on to the time it had paid for', async () => {
+  const t = await setup(undefined, unsettled);
+  try {
+    const before = { id: LID, offerId: 'o1', job: HOME_JOB, state: 'running' as const, createdAt: T0 - 1000, paidIntervals: 1, paidThrough: T0 + 20_000, homeId: 'a'.repeat(16), access: ACCESS, startedAt: T0 - 900 };
+    t.store.put(before);
+    const tick = await t.signed('POST', `/v1/leases/${LID}/ticks`, { index: 1 });
+    assert.equal(tick.status, 402);
+    await until(() => t.calls.includes(`paid-through ${'a'.repeat(16)} ${T0 + 20_000}`));
+    assert.deepEqual(t.store.get(LID), before, 'exactly as it was before the tick');
+    assert.ok(!t.calls.some((c) => c.startsWith('stop')), 'nothing is stopped');
+    assert.deepEqual(t.calls.filter((c) => c.startsWith('paid-through')), [`paid-through ${'a'.repeat(16)} ${T0 + 50_000}`, `paid-through ${'a'.repeat(16)} ${T0 + 20_000}`], 'the home is told its earlier paid time again');
+  } finally {
+    t.done();
+  }
+});
+
+test('a tick that settles is not undone', async () => {
+  const t = await setup();
+  try {
+    const open = await t.signed('POST', '/v1/leases', { job: JOB });
+    const leaseId = open.body.leaseId as string;
+    assert.equal((await t.signed('POST', `/v1/leases/${leaseId}/ticks`, { index: 0 })).status, 200);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(t.store.get(leaseId)!.state, 'running');
+    assert.equal(t.store.get(leaseId)!.paidIntervals, 1);
+    assert.ok(!t.calls.some((c) => c.startsWith('stop')));
   } finally {
     t.done();
   }

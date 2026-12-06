@@ -1,7 +1,8 @@
 import express from 'express';
 import { rawJson, requireDoor } from '../door-auth.js';
 import type { Gate } from '../x402/seller.js';
-import { finish, leaseOf, openHandler, outputHandler, statusHandler, tickHandler, webHandler, type HostDeps } from './server.js';
+import type { Lease } from '../types.js';
+import { finish, leaseOf, openHandler, outputHandler, statusHandler, tickHandler, undoTick, webHandler, type HostDeps } from './server.js';
 
 export interface HostHttpDeps extends HostDeps {
   /** The door's address: the only caller a host answers on its lease routes. */
@@ -35,7 +36,17 @@ export function hostHttpApp(deps: HostHttpDeps): express.Express {
     if (!leaseOf(deps, req)) return void res.status(404).json({ error: 'not_found' });
     next();
   };
-  app.post('/v1/leases/:id/ticks', ...door, known, deps.tickGate, tickHandler(deps));
+  // The gate settles the payment after the handler has answered, and replaces a 200 whose settlement
+  // failed with a refusal. A tick the handler accepted is then taken back (undoTick).
+  const undoUnsettled: express.RequestHandler = (_req, res, next) => {
+    res.once('finish', () => {
+      const before = res.locals.tickBefore as Lease | undefined;
+      if (before === undefined || res.statusCode < 400) return;
+      void undoTick(deps, before).catch((e: unknown) => (deps.log ?? console.error)(`undo of tick on ${before.id} failed: ${String(e)}`));
+    });
+    next();
+  };
+  app.post('/v1/leases/:id/ticks', ...door, known, undoUnsettled, deps.tickGate, tickHandler(deps));
   app.post('/v1/leases/:id/web', ...door, known, webHandler(deps));
 
   return finish(app);

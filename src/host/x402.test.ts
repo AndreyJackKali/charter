@@ -45,7 +45,7 @@ interface Required {
 }
 
 /** A facilitator listing batch-settlement on Base that verifies every voucher against a funded channel. */
-async function facilitator() {
+async function facilitator(balance = '100000') {
   const calls: string[] = [];
   const server: Server = createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -61,7 +61,7 @@ async function facilitator() {
       const { channelConfig, voucher } = body.paymentPayload.payload;
       res.end(JSON.stringify({
         isValid: true, payer: channelConfig.payer.toLowerCase(),
-        extra: { channelId: voucher.channelId, balance: '100000', totalClaimed: '0', withdrawRequestedAt: 0, refundNonce: '0' },
+        extra: { channelId: voucher.channelId, balance, totalClaimed: '0', withdrawRequestedAt: 0, refundNonce: '0' },
       }));
     });
   }).listen(0, '127.0.0.1');
@@ -205,3 +205,52 @@ test('R11: the door\'s channel salted with the hostId is accepted by a host\'s r
   }
 });
 
+
+test('what undoTick relies on: when a deposit tick\'s settlement fails after the handler answered 200, the response finishes with a refusal and the handler\'s res.locals intact', async () => {
+  // The stub facilitator verifies anything and settles nothing (its answer to /settle carries no success).
+  const fac = await facilitator();
+  const cfg: X402Config = { payTo: PAY_TO, network: NETWORK, facilitatorUrl: fac.url, claimKey: CLAIM_KEY, channelDir: join(mkdtempSync(join(tmpdir(), 'host-x402-')), 'channels') };
+  const finished: Array<{ status: number; marker: unknown }> = [];
+  let handled = 0;
+  const app = express();
+  app.use(express.json());
+  app.post(
+    '/v1/leases/:id/ticks',
+    (_req, res, next) => {
+      res.once('finish', () => void finished.push({ status: res.statusCode, marker: res.locals.tickBefore }));
+      next();
+    },
+    hostTickGate(cfg, () => PRICE, buildSchemes(cfg), () => door.address),
+    (_req, res) => {
+      handled++;
+      res.locals.tickBefore = 'the lease before';
+      res.json({ paidIntervals: 1 });
+    },
+  );
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/leases/${LEASE}/ticks`;
+  try {
+    // The door's real client with no channel yet: its first payment carries a deposit, as on 2026-12-06.
+    const hostId = 'ab'.repeat(32);
+    const deposits: bigint[] = [];
+    const payer = doorPayer({
+      key: ('0x' + 'cd'.repeat(32)) as `0x${string}`, channelDir: mkdtempSync(join(tmpdir(), 'door-deposit-')),
+      depositFor: () => 500_000n, atRisk: () => 0n, onDeposit: (_h, _c, amount) => void deposits.push(amount),
+    });
+    const res = await payer.paidFetch({ hostId, payTo: PAY_TO } as Offer, PRICE)(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"index":0}' });
+    const text = await res.text();
+    assert.deepEqual(deposits, [500_000n], 'the tick carried a deposit');
+    assert.ok(fac.calls.includes('/settle'), `the facilitator was asked to settle: ${fac.calls.join(' ')}`);
+    assert.equal(handled, 1, 'the handler ran: the payment verified');
+    assert.ok(res.status >= 400, `the door is refused, got ${res.status} ${text}`);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(finished.filter((f) => f.marker !== undefined).length, 1);
+    const f = finished.find((x) => x.marker !== undefined)!;
+    assert.ok(f.status >= 400, `finish sees the refusal, got ${f.status}`);
+    assert.equal(f.marker, 'the lease before');
+  } finally {
+    server.close();
+    fac.close();
+  }
+});

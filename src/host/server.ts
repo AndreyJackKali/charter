@@ -178,8 +178,39 @@ export function tickHandler(deps: HostDeps): express.RequestHandler {
         }
       }
     }
+    // The lease as it was, for undoTick: the tick is only good once its payment settles, after this answer.
+    res.locals.tickBefore = lease;
     res.json(answer);
   };
+}
+
+/**
+ * Takes back a tick the host accepted whose payment then did not settle (the paid gate replaced the 200
+ * with a refusal). The handler has to run before the settlement, since only an accepted tick is charged;
+ * so when the settlement fails, the interval it recorded was never paid. `before` is the lease as the
+ * tick found it. A first tick started the job: it is stopped and the lease closes `missed_tick` with
+ * nothing paid, exactly as if the tick had never come (a home that never paid is released, so its keys
+ * can open again at once). A later tick: the lease goes back to the time it had paid for and runs on.
+ * A lease that changed again meanwhile (another tick, a close) is left alone.
+ */
+export async function undoTick(deps: HostDeps, before: Lease): Promise<void> {
+  const { store, runner, now } = deps;
+  const log = deps.log ?? ((msg: string) => console.error(msg));
+  const cur = store.get(before.id);
+  if (!cur || cur.paidIntervals !== before.paidIntervals + 1 || cur.state === 'closed') return;
+  const { paidThrough: _paid, ...rest } = cur;
+  const unpaid: Lease = { ...rest, paidIntervals: before.paidIntervals, ...(before.paidThrough === undefined ? {} : { paidThrough: before.paidThrough }) };
+  if (before.state === 'awaiting_first_tick') {
+    log(`tick ${before.paidIntervals} of ${before.id} did not settle: the lease is stopped and closed unpaid`);
+    const loopDeps = { store, runner, now, log, ...(deps.homes ? { homes: deps.homes } : {}), ...(deps.published ? { published: deps.published } : {}) };
+    await closeAndStop(loopDeps, unpaid, 'missed_tick', now());
+    return;
+  }
+  log(`tick ${before.paidIntervals} of ${before.id} did not settle: taken back, paid time unchanged`);
+  store.put(unpaid);
+  if (isHome(unpaid) && unpaid.homeId && unpaid.paidThrough !== undefined) {
+    await runner.writePaidThrough(unpaid.homeId, unpaid.paidThrough).catch((e) => log(`home ${unpaid.homeId}: paid time not written: ${String(e)}`));
+  }
 }
 
 /** The lease named by `:id`, or undefined for an unknown or malformed id. */
