@@ -1,3 +1,4 @@
 # Ownership proofs for directories that list Charter. One token a line.
 # x402-list.com, update request 54901c53-9ddb-4f29-bca2-19a97082124c (2026-11-22)
 x402list-verify-DrtRGpJ5eENNoGYALM5ONsQL5YUdJ2DJk8TJ18q9TY4
+x402list-verify-wfz5ue8ArdsS5EiT6OMp3_eSn4OcAs0u7T-oNtFQta8

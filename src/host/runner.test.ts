@@ -953,3 +953,38 @@ test('public host with onion on: access carries both, ssh first', async () => {
     onion: { host, port: 22, user: 'tenant' },
   });
 });
+
+const WEB_DOMAIN = 'homes.example.net';
+
+test('web domain: the home\'s web port is published on loopback only, at its SSH port plus 1000', async () => {
+  const t = await homeSetup();
+  t.home.publicHost = PUBLIC_IP;
+  t.home.webDomain = WEB_DOMAIN;
+  await t.r.ensureHome(HOME_ID);
+  t.calls.length = 0;
+  await t.r.create('l1', HOME);
+  const a = t.calls[0]!.args;
+  assert.ok(a.some((x, i) => x === '-p' && a[i + 1] === '127.0.0.1:23000:8080'), a.join(' '));
+  assert.ok(!a.some((x) => x.startsWith(`${PUBLIC_IP}:`) && x.endsWith(':8080')), 'never on the public address');
+});
+
+test('no web domain: no web port is published', async () => {
+  const t = await homeSetup();
+  t.home.publicHost = PUBLIC_IP;
+  await t.r.ensureHome(HOME_ID);
+  t.calls.length = 0;
+  await t.r.create('l1', HOME);
+  assert.ok(!t.calls[0]!.args.some((x) => x.endsWith(':8080')));
+});
+
+test('web domain: homeAccess carries the home\'s https address', async () => {
+  const t = await homeSetup();
+  delete t.home.anon;
+  t.home.publicHost = PUBLIC_IP;
+  t.home.webDomain = WEB_DOMAIN;
+  await t.r.ensureHome(HOME_ID);
+  assert.deepEqual(await t.r.homeAccess(HOME_ID), {
+    ssh: { host: PUBLIC_IP, port: 22000, user: 'tenant' },
+    http: { url: `https://h${HOME_ID}.${WEB_DOMAIN}`, port: 8080 },
+  });
+});

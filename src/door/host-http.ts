@@ -708,6 +708,7 @@ export function httpHostApi(
     },
     // Free and unqueued: `priority` has nothing to jump. A deadline still bounds the read.
     status: async (leaseId, opts) => ((await call('GET', `/v1/leases/${leaseId}`, undefined, opts?.deadline)) as { lease: Lease }).lease,
+    web: async (leaseId, on) => void (await call('POST', `/v1/leases/${leaseId}/web`, { web: on })),
     outputPart: part,
     output: async (leaseId) => {
       const first = await part(leaseId, 0);

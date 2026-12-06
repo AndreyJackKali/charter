@@ -719,3 +719,18 @@ test('output reads stop at MAX_OUTPUT_PARTS', async () => {
     t.done();
   }
 });
+
+test('web: the door turns a lease\'s web address off and on at its host, signed like every other call', async () => {
+  const t = await setup();
+  try {
+    const api = t.apiFor();
+    const { leaseId } = await api.open(JOB);
+    await api.web!(leaseId, false);
+    assert.equal(t.store.get(leaseId)!.job.args.WEB, '0');
+    await api.web!(leaseId, true);
+    assert.equal('WEB' in t.store.get(leaseId)!.job.args, false);
+    await assert.rejects(api.web!('f'.repeat(32), false), (e: unknown) => e instanceof HostError && e.status === 404);
+  } finally {
+    t.done();
+  }
+});

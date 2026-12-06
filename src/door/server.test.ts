@@ -2935,3 +2935,24 @@ test('receipt: /v1/door names the receipt signer; without one the routes do not 
     d.close();
   }
 });
+
+test('a home is opened with WEB=0 when the door says it gets no web address, on a host that gives homes one', async () => {
+  const key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl';
+  const id = homeIdOf(normalizeSshKeys([key])!);
+  const terms = { diskGiB: 10, retentionDays: 7, slots: 6 };
+  const asked: string[] = [];
+  const run = async (home: Offer['home'], off: boolean) => {
+    const host = fakeHost();
+    const d = await start(host, { offers: async () => [{ ...OFFER, images: ['charter-home'], home }], webOff: (h: string) => (asked.push(h), off) });
+    try {
+      assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, home: { sshKeys: [key] } })).status, 200);
+      return host.opened[0]!.args;
+    } finally {
+      await d.close();
+    }
+  };
+  assert.deepEqual(await run({ ...terms, http: true }, true), { SSH_KEYS: key, WEB: '0' });
+  assert.equal(asked.at(-1), id, 'asked by the home\'s id');
+  assert.deepEqual(await run({ ...terms, http: true }, false), { SSH_KEYS: key }, 'any other home keeps its web address');
+  assert.deepEqual(await run(terms, true), { SSH_KEYS: key }, 'a host with no web names is sent nothing new');
+});

@@ -99,3 +99,13 @@ test('xHandle is optional: a valid handle is kept, a malformed one is not an off
   for (const bad of ['@host_op1', 'has space', '', 'a'.repeat(16)]) assert.equal(offerFromJson(offerToJson(offer({ xHandle: bad }))), null, bad);
   assert.equal(offerFromJson(JSON.stringify({ ...JSON.parse(offerToJson(offer())), xHandle: 7 })), null);
 });
+
+test('an offer carries home.http, only as true: homes on that host have a public https name', () => {
+  const o = offer({ home: { diskGiB: 10, retentionDays: 7, slots: 6, root: true, http: true } });
+  assert.deepEqual(offerFromJson(offerToJson(o)), o);
+  const plain = offerFromJson(offerToJson(offer({ home: { diskGiB: 10, retentionDays: 7, slots: 6 } })))!.home!;
+  assert.equal('http' in plain, false);
+  for (const bad of [false, 'yes', 1]) {
+    assert.equal(offerFromJson(json({ home: { diskGiB: 10, retentionDays: 7, slots: 6, http: bad } })), null, String(bad));
+  }
+});

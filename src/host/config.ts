@@ -43,6 +43,10 @@ export interface HostConfig {
     root: boolean;
     /** A public dotted IPv4 address homes are reached on (docker -p binds it, so not a name). Unset: homes are onion-only. */
     publicHost?: string;
+    /** The DNS name homes' web names live under (CHARTER_HOME_WEB_DOMAIN): `h<homeId>.<this>`. Unset: homes have no web name. */
+    webDomain?: string;
+    /** The loopback port the host's web router listens on (CHARTER_HOME_WEB_LISTEN_PORT), behind the TLS front. */
+    webListenPort?: number;
     /** Publish each home as an onion service. True unless a public host is set and CHARTER_HOME_ONION is off. */
     onion: boolean;
     /** Directory the anon daemon reads onion confs from. Set when `onion` is true. */
@@ -151,6 +155,16 @@ export function loadConfig(env: Record<string, string | undefined>): HostConfig 
     if (root && runtime !== 'runsc') {
       throw new Error('CHARTER_HOME_ROOT needs CHARTER_RUNTIME=runsc: a root home is only as contained as gVisor makes it');
     }
+    const webDomain = env.CHARTER_HOME_WEB_DOMAIN?.trim().toLowerCase() || undefined;
+    if (webDomain !== undefined) {
+      // A name, not a URL or a wildcard: at least two labels of letters, digits and hyphens.
+      if (webDomain.length > 200 || !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/.test(webDomain)) {
+        throw new Error('CHARTER_HOME_WEB_DOMAIN must be a DNS name such as homes.example.net, without a scheme, path or wildcard');
+      }
+      if (publicHost === undefined) throw new Error('CHARTER_HOME_WEB_DOMAIN needs CHARTER_HOME_PUBLIC_HOST: a web name is for a host with a public address');
+    }
+    const webListenPort = num(env, 'CHARTER_HOME_WEB_LISTEN_PORT', 7402);
+    if (webListenPort > 65535) throw new Error('CHARTER_HOME_WEB_LISTEN_PORT must be a port number');
     const onion = publicHost === undefined || flag(env, 'CHARTER_HOME_ONION');
     const socksPort = num(env, 'CHARTER_HOME_SOCKS_PORT', 9050);
     if (socksPort > 65535) throw new Error('CHARTER_HOME_SOCKS_PORT must be a port number');
@@ -165,6 +179,7 @@ export function loadConfig(env: Record<string, string | undefined>): HostConfig 
       diskGib,
       root,
       ...(publicHost !== undefined ? { publicHost } : {}),
+      ...(webDomain !== undefined ? { webDomain, webListenPort } : {}),
       onion,
       ...(onion ? { anonHsDir: need(env, 'CHARTER_ANON_HS_DIR'), anonPidFile: need(env, 'CHARTER_ANON_PIDFILE') } : {}),
     };
@@ -207,7 +222,7 @@ export function loadConfig(env: Record<string, string | undefined>): HostConfig 
       hiddenEgress: proxy !== undefined,
       expiresAt: 0,
       ...(maxHomes > 0
-        ? { home: { diskGiB: home?.diskGib ?? HOME_DISK_GIB, retentionDays: HOME_RETENTION_MS / 86_400_000, slots: maxHomes, ...(home?.root ? { root: true as const } : {}) } }
+        ? { home: { diskGiB: home?.diskGib ?? HOME_DISK_GIB, retentionDays: HOME_RETENTION_MS / 86_400_000, slots: maxHomes, ...(home?.root ? { root: true as const } : {}), ...(home?.webDomain ? { http: true as const } : {}) } }
         : {}),
       ...(xHandle !== undefined ? { xHandle } : {}),
     },

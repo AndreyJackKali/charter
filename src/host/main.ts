@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { mkdirSync, readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { BatchSettlementChannelManager } from '@x402/evm/batch-settlement/server';
 import { execFileExec } from '../exec.js';
@@ -14,6 +15,7 @@ import { HomeStore } from './homes.js';
 import { hostHttpApp } from './http.js';
 import { dockerRunner } from './runner.js';
 import { fixTickPrices, LeaseStore, leasePrices } from './store.js';
+import { homeWebHandler, homeWebLookup } from './web.js';
 import { hostTickGate } from './x402.js';
 
 /** How often the host checks whether its free home slots changed, to register again. */
@@ -99,6 +101,7 @@ async function main(argv: string[]): Promise<number> {
             root: h.root,
             homes,
             ...(h.publicHost ? { publicHost: h.publicHost } : {}),
+            ...(h.webDomain ? { webDomain: h.webDomain } : {}),
             ...(h.onion && h.anonHsDir && h.anonPidFile
               ? { anon: { hsDir: h.anonHsDir, homesDir: h.dir, pidFile: h.anonPidFile } }
               : {}),
@@ -140,6 +143,12 @@ async function main(argv: string[]): Promise<number> {
     offerJson: () => JSON.parse(offerToJson(offerNow())) as unknown,
   });
   const server = app.listen(cfg.port, '127.0.0.1');
+  // Homes' web names: the TLS front sends every `h<homeId>.<domain>` request here, loopback only.
+  const web =
+    h?.webDomain && homes
+      ? createServer(homeWebHandler({ domain: h.webDomain, lookup: homeWebLookup(store, homes) })).listen(h.webListenPort, '127.0.0.1')
+      : undefined;
+  if (web) console.log(`charter-host web router on 127.0.0.1:${h!.webListenPort} for *.${h!.webDomain}`);
   const claims = claimManager(cfg, x402, schemes);
   // Vouchers are claimed once the channel has been quiet for two intervals (10 minutes at least), as the door
   // claims its own; the door's unspent deposit is refunded only after a quiet week, so a renter's home outlives
@@ -168,6 +177,7 @@ async function main(argv: string[]): Promise<number> {
       registrar.stop();
       void claims.stop();
       server.close();
+      web?.close();
       resolve();
     };
     process.once('SIGINT', stopAll);

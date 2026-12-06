@@ -223,3 +223,24 @@ test('CHARTER_HOST_X_HANDLE puts the operator handle in the offer, and refuses a
   assert.equal(loadConfig({ ...ENV, CHARTER_HOST_X_HANDLE: '@host_op1' }).offer.xHandle, 'host_op1');
   assert.throws(() => loadConfig({ ...ENV, CHARTER_HOST_X_HANDLE: 'not a handle' }), /CHARTER_HOST_X_HANDLE must be an X handle/);
 });
+
+test('CHARTER_HOME_WEB_DOMAIN gives homes a web name: the offer says home.http and the router gets a loopback port', () => {
+  const c = loadConfig({ ...HOME_ENV, CHARTER_HOME_PUBLIC_HOST: '37.27.86.235', CHARTER_ANON_HS_DIR: '', CHARTER_ANON_PIDFILE: '', CHARTER_HOME_WEB_DOMAIN: 'Homes.Example.Net' });
+  assert.equal(c.home?.webDomain, 'homes.example.net');
+  assert.equal(c.home?.webListenPort, 7402);
+  assert.equal(c.offer.home?.http, true);
+});
+
+test('without CHARTER_HOME_WEB_DOMAIN homes have no web name and the offer does not say http', () => {
+  const c = loadConfig({ ...HOME_ENV, CHARTER_HOME_PUBLIC_HOST: '37.27.86.235', CHARTER_ANON_HS_DIR: '', CHARTER_ANON_PIDFILE: '' });
+  assert.equal(c.home?.webDomain, undefined);
+  assert.equal(c.offer.home && 'http' in c.offer.home, false);
+});
+
+test('CHARTER_HOME_WEB_DOMAIN must be a plain DNS name, and needs a public host', () => {
+  const base = { ...HOME_ENV, CHARTER_HOME_PUBLIC_HOST: '37.27.86.235', CHARTER_ANON_HS_DIR: '', CHARTER_ANON_PIDFILE: '' };
+  for (const bad of ['https://homes.example.net', 'homes.example.net/x', '*.homes.example.net', 'localhost', 'homes..net', 'a b.net']) {
+    assert.throws(() => loadConfig({ ...base, CHARTER_HOME_WEB_DOMAIN: bad }), /CHARTER_HOME_WEB_DOMAIN/, bad);
+  }
+  assert.throws(() => loadConfig({ ...HOME_ENV, CHARTER_HOME_WEB_DOMAIN: 'homes.example.net' }), /CHARTER_HOME_PUBLIC_HOST/);
+});

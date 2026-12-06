@@ -208,3 +208,15 @@ test('dropOldPitches removes pitch text older than 30 days and keeps summary and
   assert.equal(again.get(old.grantId)?.reason, 'why');
   assert.ok(again.get(fresh.grantId)?.pitch);
 });
+
+test('homeIdOnGrant: true only while the fund has approved or is paying a grant on that home', () => {
+  const { s } = store();
+  const g = s.add(pitch(good()), 'tok');
+  assert.equal(s.homeIdOnGrant(g.homeId), false, 'queued');
+  s.update(g.grantId, { state: 'approved_waiting' });
+  assert.equal(s.homeIdOnGrant(g.homeId), true);
+  s.update(g.grantId, { state: 'active', leaseId: 'a'.repeat(32) });
+  assert.equal(s.homeIdOnGrant(g.homeId), true);
+  s.update(g.grantId, { state: 'completed' });
+  assert.equal(s.homeIdOnGrant(g.homeId), false, 'over: a later lease on this home is its renter\'s own');
+});

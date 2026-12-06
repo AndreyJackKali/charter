@@ -166,6 +166,11 @@ export class GrantStore {
     return this.all().some((g) => g.homeId === homeId && g.state !== 'queued' && g.state !== 'declined');
   }
 
+  /** True while a grant on this home is approved or being paid by the fund: such a home gets no web address. */
+  homeIdOnGrant(homeId: string): boolean {
+    return this.all().some((g) => g.homeId === homeId && (g.state === 'approved_waiting' || g.state === 'active'));
+  }
+
   tokenOk(id: string, token: string): boolean {
     const g = this.grants.get(id);
     if (!g) return false;

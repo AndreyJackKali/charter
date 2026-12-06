@@ -120,7 +120,9 @@ ssh -p <port> tenant@<host>
 
 The host and port come from `access.ssh`. The port is fixed per home: the same keys reopen the same
 home, disk and port. A host may also publish `access.onion` (same shape, `<56 chars>.anyone`, port
-22) as a second way in; that one needs an Anyone client. The box is Debian with
+22) as a second way in; that one needs an Anyone client. On a host whose offer says `home.http`, the
+status also carries `access.http.url`: what listens on port 8080 in the home answers there over HTTPS
+while a lease is running (plain HTTP requests, no WebSocket; see `llms.txt`). The box is Debian with
 Python 3, `uv`, Node 22 and git, as `tenant` (and `root` with apt, on a host whose offer says
 `home.root`), 1 CPU and 1 GiB. On a host set up as `deploy/host/` does, everything it sends leaves
 through the host's Anyone client (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` are set; a raw socket to

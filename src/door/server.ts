@@ -69,6 +69,11 @@ export interface DoorDeps {
   requestSink?: RequestSink;
   /** Only read when `x402` is 'free-for-tests'. */
   testHooks?: TestHooks;
+  /**
+   * True for a home that gets no web address: one on a grant, or one whose address the door took down.
+   * Asked at open; such a home is opened with the job arg WEB=0 on a host that gives homes a web address.
+   */
+  webOff?: (homeId: string) => boolean;
   /** The grant fund's pitch log. Left out: the /v1/grants routes are not mounted. */
   grants?: GrantStore;
   /** False answers a pitch `503 fund_closed`. Default: open. */
@@ -260,6 +265,12 @@ export function doorApp(deps: DoorDeps): express.Express {
   /** The id of the home a job is, or undefined for a job that is not a home. */
   const homeOf = (job: JobSpec | null): string | undefined =>
     job && isHomeImage(job.image) ? homeIdOf((job.args.SSH_KEYS ?? '').split('\n')) : undefined;
+
+  /** The job as its host is sent it: a home with no web address (deps.webOff) carries WEB=0, on a host with web names. */
+  const jobFor = (job: JobSpec, offer: Offer): JobSpec => {
+    const homeId = homeOf(job);
+    return homeId && offer.home?.http && deps.webOff?.(homeId) ? { ...job, args: { ...job.args, WEB: '0' } } : job;
+  };
 
   const referralFailed = (e: unknown): void => console.error(`charter-door referral accrual failed: ${e instanceof Error ? e.message : String(e)}`);
   /** Addresses a renter may not name as its referral: the door's own payer and pay-to, and the fund's. */
@@ -810,7 +821,7 @@ export function doorApp(deps: DoorDeps): express.Express {
 
     try {
       const api = deps.api(offer);
-      const r = await unpaid(api, () => api.open(job));
+      const r = await unpaid(api, () => api.open(jobFor(job, offer)));
       if (!LEASE_ID.test(r.leaseId) || ledger.get(r.leaseId)) return void res.status(502).json({ error: 'bad_host_answer' });
       const homeId = homeOf(job);
       ledger.open({ leaseId: r.leaseId, offerId: offerIdOf(offer), createdAt: now(), offer: snapshotOffer(offer), fee: fee.toString(), ...(homeId ? { homeId } : {}), image: job.image, ...(named ? { referral: named } : {}) });
@@ -1140,7 +1151,7 @@ export function doorApp(deps: DoorDeps): express.Express {
     const api = deps.api(offer);
     let r: OpenResult;
     try {
-      r = await unpaid(api, () => api.open(job));
+      r = await unpaid(api, () => api.open(jobFor(job, offer)));
     } catch (e) {
       return void res.status(502).json({ error: hostMessage(e) });
     }

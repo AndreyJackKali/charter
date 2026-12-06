@@ -13,6 +13,13 @@
 # network (charter-caddy.service), terminating TLS for https://HOST_NAME and proxying to
 # charter-host on 127.0.0.1:HOST_PORT (default 7401, CHARTER_HOST_PORT). Ports 80 and 443
 # must reach the machine for its certificate. A bare IP works as <a-b-c-d>.sslip.io.
+# With HOME_WEB_DOMAIN also set (a DNS name with a wildcard record *.HOME_WEB_DOMAIN pointing at
+# this machine, such as homes.example.org), Caddy also answers https://h<homeId>.HOME_WEB_DOMAIN
+# for each home and sends it to charter-host's web router on 127.0.0.1:HOME_WEB_PORT (default
+# 7402, CHARTER_HOME_WEB_LISTEN_PORT). A certificate is asked for one name at a time, and only
+# for a name the router says is a home of this host (on-demand TLS with an `ask`), so nobody can
+# make this machine order certificates for names it does not serve. Set CHARTER_HOME_WEB_DOMAIN
+# in the host's env to the same name. See docs/ops.md, "Web names for homes".
 # And it writes ~charter/.config/charter/env from env.example beside this script when there
 # is none (mode 600), with HOST_NAME and the user filled in; it never overwrites one.
 # It ends by printing the steps left: the claim key, the env, the build, the unit, and the
@@ -67,6 +74,14 @@ if [ -n "$HOST_NAME" ]; then
     || die "HOST_NAME must be a DNS name such as host.example.org or 1-2-3-4.sslip.io (no scheme, port or path), got '$HOST_NAME'"
 fi
 [[ "$HOST_PORT" =~ ^[0-9]{1,5}$ ]] && [ "$HOST_PORT" -ge 1 ] && [ "$HOST_PORT" -le 65535 ] || die "HOST_PORT must be a port number"
+HOME_WEB_DOMAIN=${HOME_WEB_DOMAIN:-}
+HOME_WEB_PORT=${HOME_WEB_PORT:-7402}
+if [ -n "$HOME_WEB_DOMAIN" ]; then
+  [ -n "$HOST_NAME" ] || die "HOME_WEB_DOMAIN needs HOST_NAME: the same Caddy serves both"
+  [[ "$HOME_WEB_DOMAIN" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] \
+    || die "HOME_WEB_DOMAIN must be a DNS name such as homes.example.org (no scheme, wildcard, port or path), got '$HOME_WEB_DOMAIN'"
+  [[ "$HOME_WEB_PORT" =~ ^[0-9]{1,5}$ ]] && [ "$HOME_WEB_PORT" -ge 1 ] && [ "$HOME_WEB_PORT" -le 65535 ] || die "HOME_WEB_PORT must be a port number"
+fi
 export DEBIAN_FRONTEND=noninteractive
 
 # own_policy: this run (or a killed earlier one) put /usr/sbin/policy-rc.d in place; the
@@ -199,13 +214,43 @@ loginctl enable-linger "$HOST_USER"
 # charter-caddy-data volume, so a restart does not ask for new ones.
 if [ -n "$HOST_NAME" ]; then
   install -d -m 0755 /etc/charter-caddy
-  cat > "$tmp/Caddyfile" <<CADDY
+  : > "$tmp/Caddyfile"
+  if [ -n "$HOME_WEB_DOMAIN" ]; then
+    cat >> "$tmp/Caddyfile" <<CADDY
+# Written by install-host.sh. A certificate for a home's web name is ordered only when
+# charter-host's web router says the name is a home of this host.
+{
+	on_demand_tls {
+		ask http://127.0.0.1:$HOME_WEB_PORT/ask
+	}
+}
+
+CADDY
+  fi
+  cat >> "$tmp/Caddyfile" <<CADDY
 # Written by install-host.sh: TLS for https://$HOST_NAME, in front of charter-host.
 $HOST_NAME {
 	header -Server
 	reverse_proxy 127.0.0.1:$HOST_PORT
 }
 CADDY
+  if [ -n "$HOME_WEB_DOMAIN" ]; then
+    cat >> "$tmp/Caddyfile" <<CADDY
+
+# Homes' web names: https://h<homeId>.$HOME_WEB_DOMAIN goes to charter-host's web router,
+# which sends it to port 8080 in that home. Plain HTTP requests, 1 MB bodies at most.
+*.$HOME_WEB_DOMAIN {
+	tls {
+		on_demand
+	}
+	header -Server
+	request_body {
+		max_size 1MB
+	}
+	reverse_proxy 127.0.0.1:$HOME_WEB_PORT
+}
+CADDY
+  fi
   cat > "$tmp/charter-caddy.service" <<UNIT
 # Written by install-host.sh: Caddy terminating TLS for the Charter host (https://$HOST_NAME).
 [Unit]
@@ -232,6 +277,7 @@ UNIT
   systemctl enable charter-caddy.service >/dev/null 2>&1
   if [ "$caddy_changed" = 1 ]; then systemctl restart charter-caddy.service; else systemctl start charter-caddy.service; fi
   say "caddy: https://$HOST_NAME -> 127.0.0.1:$HOST_PORT"
+  [ -z "$HOME_WEB_DOMAIN" ] || say "caddy: https://*.$HOME_WEB_DOMAIN -> 127.0.0.1:$HOME_WEB_PORT (homes' web names)"
 fi
 
 # The host's env, from the template, only when there is none.

@@ -115,12 +115,15 @@ sub_forward=(
 )
 #   INPUT: from a docker bridge (br-+: any, as this one has no name yet) to anon
 #   on the gateway, and a home's replies to SSH the host itself opened (the
-#   watch's probe, docker-proxy); else nothing from the subnet. Loopback is the
+#   watch's probe, docker-proxy) and to web requests the host's router sent to
+#   its port 8080 (published on the host's loopback only, never forwarded from
+#   outside, so FORWARD has no rule for it); else nothing from the subnet. Loopback is the
 #   host's own traffic (the gateway address is the host's), so it is left alone.
 sub_input=(
   "-s $subnet -d $gw -i br-+ -p tcp -m multiport --dports 9050,9080,53 -j ACCEPT"
   "-s $subnet -d $gw -i br-+ -p udp --dport 53 -j ACCEPT"
   "-s $subnet -d $gw -i br-+ -p tcp --sport 2222 -m conntrack --ctstate ESTABLISHED --ctdir REPLY -j ACCEPT"
+  "-s $subnet -d $gw -i br-+ -p tcp --sport 8080 -m conntrack --ctstate ESTABLISHED --ctdir REPLY -j ACCEPT"
   "-s $subnet ! -i lo -j DROP"
 )
 

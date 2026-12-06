@@ -65,9 +65,10 @@ WANT_IN="-A INPUT -d 172.19.0.1 ! -i $B -p tcp -m multiport --dports 9050,9080 -
 -A INPUT -s 172.19.0.0/24 -d 172.19.0.1 -i br-+ -p tcp -m multiport --dports 9050,9080,53 -j ACCEPT
 -A INPUT -s 172.19.0.0/24 -d 172.19.0.1 -i br-+ -p udp --dport 53 -j ACCEPT
 -A INPUT -s 172.19.0.0/24 -d 172.19.0.1 -i br-+ -p tcp --sport 2222 -m conntrack --ctstate ESTABLISHED --ctdir REPLY -j ACCEPT
+-A INPUT -s 172.19.0.0/24 -d 172.19.0.1 -i br-+ -p tcp --sport 8080 -m conntrack --ctstate ESTABLISHED --ctdir REPLY -j ACCEPT
 -A INPUT -s 172.19.0.0/24 ! -i lo -j DROP"
 WANT_EARLY_DU="$(printf '%s\n' "$WANT_DU" | tail -n 2)"
-WANT_EARLY_IN="$(printf '%s\n' "$WANT_IN" | tail -n 4)"
+WANT_EARLY_IN="$(printf '%s\n' "$WANT_IN" | tail -n 5)"
 is() { # is <file> <want> <label>
   if [ "$(cat "$FAKE/$1" 2>/dev/null)" = "$2" ]; then echo "  pass: $3"; else echo "  FAIL: $3"; echo "--- got"; cat "$FAKE/$1"; echo "--- want"; echo "$2"; fails=$((fails+1)); fi
 }
@@ -75,10 +76,10 @@ jump() { if [ "$(grep -c -- '-A FORWARD -j DOCKER-USER' "$FAKE/iptables/FORWARD"
 
 echo "== boot, first ever (no bridge recorded): early alone"
 new; run --early; dump
-is iptables/DOCKER-USER "$WANT_EARLY_DU" "early DOCKER-USER is the subnet pair"; is iptables/INPUT "$WANT_EARLY_IN" "early INPUT is the subnet four"; jump
+is iptables/DOCKER-USER "$WANT_EARLY_DU" "early DOCKER-USER is the subnet pair"; is iptables/INPUT "$WANT_EARLY_IN" "early INPUT is the subnet five"; jump
 echo "== then the full run (charter-home-net.service after docker)"
 run; dump
-is iptables/DOCKER-USER "$WANT_DU" "bridge pair above subnet pair"; is iptables/INPUT "$WANT_IN" "bridge seven above subnet four"; jump
+is iptables/DOCKER-USER "$WANT_DU" "bridge pair above subnet pair"; is iptables/INPUT "$WANT_IN" "bridge seven above subnet five"; jump
 is ip6tables/INPUT "-A INPUT -i $B -j DROP" "ip6 INPUT drop"
 echo "== reboot: chains empty, bridge recorded; early then full"
 rm -rf "$FAKE/iptables" "$FAKE/ip6tables"; run --early
@@ -93,7 +94,7 @@ echo "== toon2 upgrade: today's rules present (DROP + RETURN, INPUT seven), full
 new; mkdir -p "$FAKE/iptables"; printf '%s\n' "-A DOCKER-USER -i $B -j DROP" "-A DOCKER-USER -j RETURN" > "$FAKE/iptables/DOCKER-USER"
 printf '%s\n' "$WANT_IN" | head -n 7 > "$FAKE/iptables/INPUT"; : > "$FAKE/iptables/FORWARD"
 run; is iptables/DOCKER-USER "$WANT_DU
--A DOCKER-USER -j RETURN" "toon2 DOCKER-USER: four on top, RETURN kept"; is iptables/INPUT "$WANT_IN" "toon2 INPUT: seven then four"
+-A DOCKER-USER -j RETURN" "toon2 DOCKER-USER: four on top, RETURN kept"; is iptables/INPUT "$WANT_IN" "toon2 INPUT: seven then five"
 echo "== early lands on top of existing bridge rules (subnet missing), then full puts the bridge back on top"
 new; mkdir -p "$FAKE/iptables" "$FAKE/state"; echo "$B" > "$FAKE/state/bridge"
 printf '%s\n' "$WANT_DU" | head -n 2 > "$FAKE/iptables/DOCKER-USER"; printf '%s\n' "$WANT_IN" | head -n 7 > "$FAKE/iptables/INPUT"

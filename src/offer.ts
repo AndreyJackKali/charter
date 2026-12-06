@@ -87,6 +87,10 @@ export function offerFromJson(text: string): Offer | null {
       if (h.root !== true) return null;
       home.root = true;
     }
+    if (h.http !== undefined) {
+      if (h.http !== true) return null;
+      home.http = true;
+    }
     if (h.free !== undefined) {
       if (typeof h.free !== 'number' || !Number.isInteger(h.free) || h.free < 0 || h.free > h.slots) return null;
       home.free = h.free;

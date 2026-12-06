@@ -666,3 +666,16 @@ test('homesFree counts only live home leases', () => {
   assert.equal(homesFree(store, 1), 0);
   assert.equal(homesFree(store, 0), 0);
 });
+
+test('windowTick stores no https address for a home lease opened with WEB=0', async () => {
+  const store = new LeaseStore();
+  const base = homeLease({ id: 'h' });
+  store.put({ ...base, job: { ...base.job, args: { ...base.job.args, WEB: '0' } } });
+  store.put(homeLease({ id: 'g', homeId: 'b'.repeat(16) }));
+  const homes = homeStore({ homeId: HOME_ID });
+  const SSH = { host: '37.27.86.235', port: 22000, user: 'tenant' };
+  const { r } = fakeRunner({ homeAccess: async () => ({ ssh: SSH, http: { url: 'https://h.example', port: 8080 } }) });
+  await windowTick({ store, runner: r, homes, now: () => T0 + 1000 });
+  assert.deepEqual(store.get('h')!.access, { ssh: SSH }, 'WEB=0: SSH only');
+  assert.deepEqual(store.get('g')!.access, { ssh: SSH, http: { url: 'https://h.example', port: 8080 } }, 'any other home keeps its https address');
+});

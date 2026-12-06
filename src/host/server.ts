@@ -188,6 +188,24 @@ export function leaseOf(deps: HostDeps, req: express.Request): Lease | undefined
   return LEASE_ID.test(id) ? deps.store.get(id) : undefined;
 }
 
+/**
+ * `POST :id/web` with `{ web: boolean }`, the door's alone: turns the lease's web address off (job arg
+ * WEB=0, see webOff) or on again. The stored access is dropped, so the next pass writes it again with or
+ * without its https address; the web router reads the lease on every request, so off is off at once.
+ */
+export function webHandler(deps: HostDeps): express.RequestHandler {
+  return (req, res) => {
+    const lease = leaseOf(deps, req);
+    if (!lease) return void res.status(404).json({ error: 'not_found' });
+    const { web } = (req.body ?? {}) as { web?: unknown };
+    if (typeof web !== 'boolean') return void res.status(400).json({ error: 'bad_request' });
+    const { WEB: _was, ...args } = lease.job.args;
+    const { access: _access, ...rest } = lease;
+    deps.store.put({ ...rest, job: { ...lease.job, args: web ? args : { ...args, WEB: '0' } } });
+    res.json({ web });
+  };
+}
+
 /** `GET` status of `:id`: `{ lease }`. */
 export function statusHandler(deps: HostDeps): express.RequestHandler {
   return (req, res) => {

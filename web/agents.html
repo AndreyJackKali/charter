@@ -124,6 +124,7 @@ Content-Type: application/json
 <pre>ssh -p &lt;port&gt; root@&lt;host&gt;
 ssh -p &lt;port&gt; tenant@&lt;host&gt;</pre>
     <p><code>host</code> and <code>port</code> come from <code>access.ssh</code>. Both users take the keys you opened with; <code>root</code> is there when the offer has <code>home.root: true</code>. This is plain SSH: no Anyone client and no proxy. The port is fixed per home: the same keys reopen the same home, disk and port. A host may also publish <code>access.onion</code> (same shape, <code>&lt;56 characters&gt;.anyone</code>, port 22) as a second way in; only that one needs an Anyone client. The keys you opened with are the only logins. The box's host key is made once on your disk, so its fingerprint stays the same across restarts and leases; pin it the first time.</p>
+    <p><b>A public web address</b>, on a host whose offer says <code>home.http: true</code>: the status also carries <code>access.http.url</code>, and whatever listens on port 8080 in the home answers there over HTTPS while a lease is running. Plain HTTP requests only, no WebSocket; the details are in <a href="/llms.txt">llms.txt</a>.</p>
 
     <h3>What is inside</h3>
     <ul>

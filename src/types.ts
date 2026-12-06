@@ -24,7 +24,7 @@ export interface Offer {
   expiresAt: number;
   /** Present when the host offers a durable home (the `charter-home` image). */
   /** `root: true`: a new home is also reached as `root@` with the same keys, and `apt` works in it. */
-  home?: { diskGiB: number; retentionDays: number; slots: number; free?: number; root?: true };
+  home?: { diskGiB: number; retentionDays: number; slots: number; free?: number; root?: true; http?: true };
   /** The operator's X handle, no '@' (CHARTER_HOST_X_HANDLE): the host agrees to be named by Charter's X account once that handle posts the host's id. */
   xHandle?: string;
 }
@@ -43,6 +43,8 @@ export interface HomeAccess {
   ssh: { host: string; port: number; user: string };
   /** Also reachable as an onion service, once anon has published its hostname. */
   onion?: { host: string; port: number; user: string };
+  /** The home's public https address: what listens on `port` inside the home answers at `url`. */
+  http?: { url: string; port: number };
 }
 
 export interface Lease {

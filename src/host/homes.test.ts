@@ -15,10 +15,13 @@ import {
   diskPath,
   ensureVolume,
   freeBytes,
+  homeIdOfWebName,
   pendingGrowthBytes,
   removeVolume,
   sweepDue,
   volumeName,
+  webNameOf,
+  webPortOf,
 } from './homes.js';
 
 type Call = { args: string[]; env: Record<string, string> };
@@ -233,4 +236,34 @@ test('sweepDue: an unpaid home with no live lease is due at once, a paid one exa
   assert.deepEqual(ids(T + HOME_RETENTION_MS), ['orphan', 'paid', 'unpaid']);
   assert.deepEqual(ids(T + 10 * HOME_RETENTION_MS), ['orphan', 'paid', 'unpaid']);
   assert.deepEqual(sweepDue(s, new Set(['live', 'unpaid', 'paid', 'orphan']), T + 10 * HOME_RETENTION_MS), []);
+});
+
+test('webPortOf: the loopback port of a home\'s web server is its SSH port plus 1000', () => {
+  assert.equal(webPortOf({ homeId: 'a'.repeat(16), port: 22000, createdAt: 0, paidOnce: false }), 23000);
+  assert.equal(webPortOf({ homeId: 'a'.repeat(16), port: 22099, createdAt: 0, paidOnce: false }), 23099);
+});
+
+test('webNameOf: a home\'s public name is h + its id under the host\'s web domain', () => {
+  assert.equal(webNameOf('0123456789abcdef', 'homes.example.net'), 'h0123456789abcdef.homes.example.net');
+});
+
+test('homeIdOfWebName: reads the home id back from a Host header, whatever its case or port', () => {
+  assert.equal(homeIdOfWebName('h0123456789abcdef.homes.example.net', 'homes.example.net'), '0123456789abcdef');
+  assert.equal(homeIdOfWebName('H0123456789ABCDEF.Homes.Example.Net:443', 'homes.example.net'), '0123456789abcdef');
+});
+
+test('homeIdOfWebName: any other name is no home', () => {
+  for (const host of [
+    undefined,
+    '',
+    'homes.example.net',
+    'h0123456789abcdef.example.net',
+    'h0123456789abcdef.homes.example.net.evil.com',
+    'x.h0123456789abcdef.homes.example.net',
+    'h0123456789abcde.homes.example.net',
+    'h0123456789abcdeg.homes.example.net',
+    '0123456789abcdef.homes.example.net',
+  ]) {
+    assert.equal(homeIdOfWebName(host, 'homes.example.net'), undefined, String(host));
+  }
 });

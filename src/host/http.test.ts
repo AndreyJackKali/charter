@@ -152,3 +152,39 @@ test('a signature covers the query string, and a tampered body is 401', async ()
     t.done();
   }
 });
+
+const HOME_JOB: JobSpec = { image: 'charter-home', args: { SSH_KEYS: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGCybLN+uR2D0AHDgkCC5SiNZgI8KaheAl04dWobvgrG' } };
+const LID = 'a1'.repeat(16);
+const NOPE = 'b2'.repeat(16);
+const ACCESS = { ssh: { host: '37.27.86.235', port: 22000, user: 'tenant' }, http: { url: 'https://h.example', port: 8080 } };
+
+test('the door turns a lease\'s web address off and on again: POST /v1/leases/:id/web', async () => {
+  const t = await setup();
+  try {
+    t.store.put({ id: LID, offerId: 'o1', job: HOME_JOB, state: 'running', createdAt: T0, paidIntervals: 1, homeId: 'a'.repeat(16), access: ACCESS });
+    const off = await t.signed('POST', `/v1/leases/${LID}/web`, { web: false });
+    assert.deepEqual(off, { status: 200, body: { web: false } });
+    assert.equal(t.store.get(LID)!.job.args.WEB, '0');
+    assert.equal(t.store.get(LID)!.access ?? null, null, 'the stored address is dropped, so the next pass writes it again without https');
+    const on = await t.signed('POST', `/v1/leases/${LID}/web`, { web: true });
+    assert.deepEqual(on, { status: 200, body: { web: true } });
+    assert.equal('WEB' in t.store.get(LID)!.job.args, false);
+    assert.equal(t.store.get(LID)!.job.args.SSH_KEYS, HOME_JOB.args.SSH_KEYS, 'nothing else about the job changes');
+  } finally {
+    t.done();
+  }
+});
+
+test('POST /v1/leases/:id/web is the door\'s alone, for a lease the host holds, with a yes or no', async () => {
+  const t = await setup();
+  try {
+    t.store.put({ id: LID, offerId: 'o1', job: HOME_JOB, state: 'running', createdAt: T0, paidIntervals: 1, homeId: 'a'.repeat(16), access: ACCESS });
+    assert.equal((await t.plain('POST', `/v1/leases/${LID}/web`, { web: false })).status, 401);
+    assert.equal((await t.signed('POST', `/v1/leases/${LID}/web`, { web: false }, { signer: OTHER })).status, 401);
+    assert.equal((await t.signed('POST', `/v1/leases/${NOPE}/web`, { web: false })).status, 404);
+    assert.equal((await t.signed('POST', `/v1/leases/${LID}/web`, { web: 'no' })).status, 400);
+    assert.deepEqual(t.store.get(LID)!.access, ACCESS, 'a refused call changes nothing');
+  } finally {
+    t.done();
+  }
+});

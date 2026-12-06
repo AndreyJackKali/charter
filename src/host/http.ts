@@ -1,7 +1,7 @@
 import express from 'express';
 import { rawJson, requireDoor } from '../door-auth.js';
 import type { Gate } from '../x402/seller.js';
-import { finish, leaseOf, openHandler, outputHandler, statusHandler, tickHandler, type HostDeps } from './server.js';
+import { finish, leaseOf, openHandler, outputHandler, statusHandler, tickHandler, webHandler, type HostDeps } from './server.js';
 
 export interface HostHttpDeps extends HostDeps {
   /** The door's address: the only caller a host answers on its lease routes. */
@@ -36,6 +36,7 @@ export function hostHttpApp(deps: HostHttpDeps): express.Express {
     next();
   };
   app.post('/v1/leases/:id/ticks', ...door, known, deps.tickGate, tickHandler(deps));
+  app.post('/v1/leases/:id/web', ...door, known, webHandler(deps));
 
   return finish(app);
 }

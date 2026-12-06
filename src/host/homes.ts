@@ -93,6 +93,30 @@ export function allocatePort(taken: Iterable<number>): number {
   return p;
 }
 
+/** The port in a home that its public web name reaches. */
+export const HOME_WEB_PORT = 8080;
+/** A home's web server is published on the host's loopback at its SSH port plus this: 23000 to 23099. */
+export const HOME_WEB_PORT_OFFSET = 1000;
+
+export function webPortOf(rec: HomeRecord): number {
+  return rec.port + HOME_WEB_PORT_OFFSET;
+}
+
+/** A home's public name under the host's web domain: fixed for the home, like its port. */
+export function webNameOf(homeId: string, domain: string): string {
+  return `h${homeId}.${domain}`;
+}
+
+/** The home a Host header names, or undefined when it is not exactly one home's name under `domain`. */
+export function homeIdOfWebName(host: string | undefined, domain: string): string | undefined {
+  if (!host) return undefined;
+  const name = host.toLowerCase().replace(/:\d+$/, '');
+  const suffix = `.${domain.toLowerCase()}`;
+  if (!name.endsWith(suffix)) return undefined;
+  const m = /^h([0-9a-f]{16})$/.exec(name.slice(0, -suffix.length));
+  return m ? m[1] : undefined;
+}
+
 export function volumeName(homeId: string): string {
   return `charter-home-${homeId}`;
 }
