@@ -120,8 +120,11 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
    * this tenant did not pay before, as it has no send time of its own for those ticks.
    */
   let paidUntil: number | undefined;
-  /** The next tick index. Ticks sent since `start`, whatever the host reports, are the spend cap. */
+  /** The next tick index to send. */
   let ticksSent = 0;
+  /** Ticks this call has paid: the spend cap, whatever another payer buys on the same lease. */
+  let ticksPaid = 0;
+  let races = 0;
   if (attach) {
     const s = await settle();
     if (s.finished) return result(s.lease, s.output ? { output: s.output } : {});
@@ -129,14 +132,14 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
     ticksSent = s.lease.paidIntervals;
     paidUntil = s.lease.paidThrough;
   }
-  let start = ticksSent;
 
-  /** Pay the next tick. A 409 means the lease is no longer running: read it, never retry the tick. */
-  const pay = async (): Promise<{ ended: RunLeaseResult } | { hostPaidThrough: boolean }> => {
+  /** Pay the next tick. A 409 means the lease ended or another payer just paid this index: read it, never retry blindly. */
+  const pay = async (): Promise<{ ended: RunLeaseResult } | { advanced: Lease } | { hostPaidThrough: boolean }> => {
     const index = ticksSent++;
     const sentAt = now();
     try {
       const t = await api.tick(leaseId, index);
+      ticksPaid++;
       emit({ kind: 'ticked', index, paidIntervals: t.paidIntervals });
       // The host extends the paid time by one interval from its current end, so the local estimate
       // does the same, starting from when the first tick was sent.
@@ -146,6 +149,16 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
       if (e instanceof HostError && e.status === 409 && (e.error === 'lease_done' || e.error === 'not_running')) {
         const s = await settle();
         return { ended: result(s.lease, s.output ? { output: s.output } : {}) };
+      }
+      if (e instanceof HostError && e.status === 409 && e.error === 'out_of_order' && races < opts.maxIntervals) {
+        races++;
+        const s = await settle();
+        if (s.finished) return { ended: result(s.lease, s.output ? { output: s.output } : {}) };
+        if (s.lease.paidIntervals > index) {
+          ticksSent = s.lease.paidIntervals;
+          paidUntil = s.lease.paidThrough;
+          return { advanced: s.lease };
+        }
       }
       throw e;
     }
@@ -167,20 +180,52 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
     }
   };
 
-  while (attach && paidUntil !== undefined && paidUntil - leadMs > now()) {
+  /**
+   * Wait until the current paid time reaches its lead window, adopting any ticks another payer bought
+   * meanwhile so the next tick sent is never a duplicate or a 409 out_of_order.
+   */
+  const waitDue = async (initial?: { lease: Lease; output?: Buffer; finished: boolean }) => {
+    let next = initial;
+    while (next || (paidUntil !== undefined && paidUntil - leadMs > now())) {
+      const cur = next ?? (await watchUntil(paidUntil! - leadMs));
+      next = undefined;
+      if (cur.finished) return { ended: result(cur.lease, cur.output ? { output: cur.output } : {}) };
+      if (cur.lease.paidIntervals < ticksSent) {
+        // The host did not count the tick just paid. Paying again would buy nothing.
+        emit({ kind: 'stopped', reason: 'stalled' });
+        return { ended: result(cur.lease) };
+      }
+      if (cur.lease.paidIntervals === ticksSent) break;
+      ticksSent = cur.lease.paidIntervals;
+      paidUntil = cur.lease.paidThrough;
+      if (paidUntil === undefined) {
+        emit({ kind: 'stopped', reason: 'no_paid_through' });
+        return { ended: result(cur.lease) };
+      }
+    }
+    return undefined;
+  };
+
+  if (attach && paidUntil !== undefined && paidUntil - leadMs > now()) {
     // Paid ahead (a restarted boot.sh, say): pay only when the tick is due, so a re-run costs no extra
     // tick. The wait reads the lease, so a close meanwhile ends it with nothing paid.
-    const w = await watchUntil(paidUntil - leadMs);
-    if (w.finished) return result(w.lease, w.output ? { output: w.output } : {});
-    // Someone else may have paid meanwhile: take the host's count again, so no tick is a duplicate.
-    if (w.lease.paidIntervals === ticksSent) break;
-    ticksSent = start = w.lease.paidIntervals;
-    paidUntil = w.lease.paidThrough;
+    const w = await waitDue();
+    if (w) return w.ended;
   }
 
   let p = await pay();
   for (;;) {
     if ('ended' in p) return p.ended;
+    if ('advanced' in p) {
+      if (paidUntil === undefined) {
+        emit({ kind: 'stopped', reason: 'no_paid_through' });
+        return result(p.advanced);
+      }
+      const w = await waitDue();
+      if (w) return w.ended;
+      p = await pay();
+      continue;
+    }
     if (!p.hostPaidThrough) {
       // A host that accepts a tick but names no paid time is not paid again: look once and stop.
       const s = await settle();
@@ -189,17 +234,14 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
     }
     const s = await watchUntil(paidUntil! - leadMs);
     if (s.finished) return result(s.lease, s.output ? { output: s.output } : {});
-    if (ticksSent - start >= opts.maxIntervals) {
+    if (ticksPaid >= opts.maxIntervals) {
       // No more ticks, but the last interval is paid for: watch it out, to its end.
       const last = await watchUntil(paidUntil!);
       if (!last.finished) emit({ kind: 'stopped', reason: 'max_intervals' });
       return result(last.lease, last.output ? { output: last.output } : {});
     }
-    if (s.lease.paidIntervals < ticksSent) {
-      // The host did not count the tick just paid. Paying again would buy nothing.
-      emit({ kind: 'stopped', reason: 'stalled' });
-      return result(s.lease);
-    }
+    const w = await waitDue(s);
+    if (w) return w.ended;
     p = await pay();
   }
 }

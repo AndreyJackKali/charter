@@ -420,3 +420,121 @@ test('continueLease that sees the lease close while waiting for the tick to be d
   assert.equal(ticks, 0);
   assert.equal(r.lease.state, 'closed');
 });
+
+test('runLease and continueLease adopt ticks paid by another caller mid-run without sending duplicate or 409 out_of_order indices', async () => {
+  // Door-like ordering (src/door/server.ts tickGuard): any index !== nextIndex is refused 409 out_of_order unpaid.
+  const t0 = 1_000_000;
+  let t = t0;
+  const sent: Array<{ index: number; at: number }> = [];
+  let paidIntervals = 0;
+  let paidThrough = t0;
+  let spent = 0n;
+  const api: HostApi = {
+    open: async () => ({ leaseId: 'b'.repeat(32), state: 'awaiting_first_tick' }),
+    tick: async (_id, index) => {
+      sent.push({ index, at: t });
+      if (index !== paidIntervals) throw new HostError(409, 'out_of_order');
+      spent += 5000n;
+      paidIntervals++;
+      paidThrough = Math.max(paidThrough, t) + 30_000;
+      return { paidIntervals, paidThrough, duplicate: false };
+    },
+    status: async (id) => ({ id, offerId: OFFER.id, job: JOB, state: 'running', createdAt: t0, paidIntervals, paidThrough }),
+    output: async () => Buffer.alloc(0),
+    outputPart: async () => { throw new Error('no output'); },
+    spent: () => spent,
+  };
+  let coPaid = false;
+  const sleep = async (ms: number) => {
+    t += ms;
+    // While runLease watches tick 0 (at t0 + 10 s), another caller (e.g. charter-allow or charter_extend) pays tick 1.
+    if (!coPaid && paidIntervals === 1) {
+      coPaid = true;
+      paidIntervals = 2;
+      paidThrough += 30_000;
+    }
+  };
+  const r = await runLease(api, OFFER, JOB, { maxIntervals: 2, now: () => t, sleep });
+  // This caller paid tick 0 at t0, saw tick 1 already paid, waited until tick 2 was due (t0 + 60 s - 15 s = t0 + 45 s),
+  // paid tick 2 (its 2nd paid tick = maxIntervals), and watched out tick 2's end (t0 + 90 s).
+  assert.deepEqual(sent, [
+    { index: 0, at: t0 },
+    { index: 2, at: t0 + 45_000 },
+  ]);
+  assert.equal(r.spent, 2n * 5000n);
+  assert.equal(r.lease.paidIntervals, 3);
+  assert.equal(t, t0 + 90_000);
+
+  // Also check orderedHost (direct host API, where index < paidIntervals answers duplicate: true instead of 409):
+  // continueLease must not waste a tick on the already-paid index.
+  const clock = { t: 2_000_000 };
+  const direct = orderedHost(1, clock);
+  let directCoPaid = false;
+  const r2 = await continueLease(direct.api, OFFER, 'c'.repeat(32), {
+    maxIntervals: 2,
+    now: () => clock.t,
+    sleep: async (ms) => {
+      clock.t += ms;
+      // After continueLease pays tick 1, another caller pays tick 2 while watching.
+      if (!directCoPaid && direct.ticks.length === 1) {
+        directCoPaid = true;
+        // Advance orderedHost by calling its own tick(2) outside direct.ticks tracking, then remove from log.
+        await direct.api.tick('c'.repeat(32), 2);
+        direct.ticks.pop();
+      }
+    },
+  });
+  assert.deepEqual(direct.ticks, [1, 3]);
+  assert.equal(r2.lease.paidIntervals, 4);
+});
+
+test('a 409 out_of_order race when another caller pays the due index right before tick() resyncs and waits for the next due window', async () => {
+  const t0 = 3_000_000;
+  let t = t0;
+  const sent: Array<{ index: number; at: number }> = [];
+  let paidIntervals = 0;
+  let paidThrough = t0;
+  let raced = false;
+  const api: HostApi = {
+    open: async () => ({ leaseId: 'd'.repeat(32), state: 'awaiting_first_tick' }),
+    tick: async (_id, index) => {
+      sent.push({ index, at: t });
+      if (index === 1 && !raced) {
+        // Another caller settled tick 1 right after the status read at t0 + 15 s, before this tick(1) arrived.
+        raced = true;
+        paidIntervals = 2;
+        paidThrough += 30_000;
+        throw new HostError(409, 'out_of_order');
+      }
+      if (index !== paidIntervals) throw new HostError(409, 'out_of_order');
+      paidIntervals++;
+      paidThrough = Math.max(paidThrough, t) + 30_000;
+      return { paidIntervals, paidThrough, duplicate: false };
+    },
+    status: async (id) => ({ id, offerId: OFFER.id, job: JOB, state: 'running', createdAt: t0, paidIntervals, paidThrough }),
+    output: async () => Buffer.alloc(0),
+    outputPart: async () => { throw new Error('no output'); },
+    spent: () => BigInt(sent.filter((s, i) => !(i === 1 && s.index === 1)).length) * 5000n,
+  };
+  const r = await runLease(api, OFFER, JOB, { maxIntervals: 2, now: () => t, sleep: async (ms) => void (t += ms) });
+  // Tick 0 paid at t0, tick 1 hit 409 out_of_order at t0 + 15 s (unpaid), resynced to paidIntervals=2, waited until t0 + 45 s, and paid tick 2.
+  assert.deepEqual(sent, [
+    { index: 0, at: t0 },
+    { index: 1, at: t0 + 15_000 },
+    { index: 2, at: t0 + 45_000 },
+  ]);
+  assert.equal(r.lease.paidIntervals, 3);
+  assert.equal(r.spent, 2n * 5000n);
+
+  // A 409 out_of_order where paidIntervals did NOT advance past index still throws HostError.
+  const broken: HostApi = {
+    ...api,
+    open: async () => ({ leaseId: 'e'.repeat(32), state: 'awaiting_first_tick' }),
+    tick: async () => { throw new HostError(409, 'out_of_order'); },
+    status: async (id) => ({ id, offerId: OFFER.id, job: JOB, state: 'awaiting_first_tick', createdAt: t0, paidIntervals: 0 }),
+  };
+  await assert.rejects(
+    runLease(broken, OFFER, JOB, { maxIntervals: 2, now: () => t0, sleep: async () => undefined }),
+    (e: unknown) => e instanceof HostError && e.status === 409 && e.error === 'out_of_order',
+  );
+});
