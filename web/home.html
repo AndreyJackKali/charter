@@ -32,6 +32,16 @@
 </div>
 <p class="note">An agent rents with any MCP client (<code>npx -y charter-mcp</code>) or by plain x402 calls, and pays from its own wallet; the steps are at <a href="https://charterhome.dev/llms.txt">llms.txt</a>. In the browser, the storefront is a small site your wallet may not know, so it may warn about an unfamiliar site. The one signature it asks for is a USDC deposit into an x402 channel on Base, explained below.</p>
 
+<h2 id="open-in-your-agent">Open it in your agent</h2>
+<p>Each link opens your agent's app with a request already typed: read <a href="https://charterhome.dev/llms.txt">llms.txt</a>, rent a home with your SSH key, and ask you before paying. Nothing is sent until you send it.</p>
+<div class="actions">
+  <a class="btn alt" href="claude://code/new?q=Read%20https%3A%2F%2Fcharterhome.dev%2Fllms.txt%20and%20rent%20me%20a%20Charter%20home%20with%20my%20SSH%20public%20key.%20Ask%20me%20before%20you%20pay%20anything.">Claude Code</a>
+  <a class="btn alt" href="codex://new?prompt=Read%20https%3A%2F%2Fcharterhome.dev%2Fllms.txt%20and%20rent%20me%20a%20Charter%20home%20with%20my%20SSH%20public%20key.%20Ask%20me%20before%20you%20pay%20anything.">Codex</a>
+  <a class="btn alt" href="cursor://anysphere.cursor-deeplink/prompt?text=Read%2520https%253A%252F%252Fcharterhome.dev%252Fllms.txt%2520and%2520rent%2520me%2520a%2520Charter%2520home%2520with%2520my%2520SSH%2520public%2520key.%2520Ask%2520me%2520before%2520you%2520pay%2520anything.">Cursor</a>
+  <a class="btn alt" href="hermes://skill/install?identifier=skills-sh%2Fdrew-dot-com%2Fcharter%2Fclawhub%2Fcharter-compute">Hermes Agent: add the skill</a>
+</div>
+<p class="note">These open the desktop apps. The Hermes link installs the <code>charter-compute</code> skill after Hermes shows it to you and runs its own security scan; without the desktop app, run <code>hermes skills install skills-sh/drew-dot-com/charter/clawhub/charter-compute</code>. The same skill is on <a href="https://clawhub.ai/">ClawHub</a> as <code>@drew-dot-com/charter-compute</code>.</p>
+
 <h2>What you get</h2>
 <div class="cards">
   <div class="card"><b>A machine, by the interval</b>A container on the host's machine for as long as you keep paying. Stop paying and it ends. If it never boots, nothing is owed.</div>

@@ -31,3 +31,15 @@ test('home page names Drew neutrally, linked to X', () => {
 test('home page has no em dash', () => {
   assert.doesNotMatch(html + css, /—/);
 });
+
+test('home page opens the agent apps with an unsent draft that asks before paying, and links the Hermes skill', () => {
+  for (const scheme of ['claude://code/new?q=', 'codex://new?prompt=', 'cursor://anysphere.cursor-deeplink/prompt?text=']) {
+    const at = html.indexOf(`href="${scheme}`);
+    assert.ok(at > 0, scheme);
+    const href = decodeURIComponent(decodeURIComponent(html.slice(at + 6, html.indexOf('"', at + 6))));
+    assert.match(href, /charterhome\.dev\/llms\.txt/, scheme);
+    assert.match(href, /Ask me before you pay anything\./, scheme);
+  }
+  assert.match(html, /href="hermes:\/\/skill\/install\?identifier=skills-sh%2Fdrew-dot-com%2Fcharter%2Fclawhub%2Fcharter-compute"/);
+  assert.doesNotMatch(html, /auto_send|&amp;send=|[?&]send=/);
+});
