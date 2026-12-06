@@ -538,3 +538,68 @@ test('a 409 out_of_order race when another caller pays the due index right befor
     (e: unknown) => e instanceof HostError && e.status === 409 && e.error === 'out_of_order',
   );
 });
+
+test('a mid-run duplicate: true tick response resyncs ticksSent and paidUntil, and counts toward maxIntervals only when api.spent() advanced', async () => {
+  // 1. Unpaid duplicate on a direct HostApi (another caller settled ticks 1 and 2 right before tick(1) landed;
+  // this caller's spent() did not increase on the duplicate).
+  const t0 = 4_000_000;
+  let t = t0;
+  const sent: Array<{ index: number; at: number }> = [];
+  let paidIntervals = 0;
+  let paidThrough = t0;
+  let spent = 0n;
+  let raced = false;
+  const api: HostApi = {
+    open: async () => ({ leaseId: 'f'.repeat(32), state: 'awaiting_first_tick' }),
+    tick: async (_id, index) => {
+      sent.push({ index, at: t });
+      if (index === 1 && !raced) {
+        raced = true;
+        paidIntervals = 3;
+        paidThrough = t0 + 90_000;
+      }
+      if (index < paidIntervals) return { paidIntervals, paidThrough, duplicate: true };
+      if (index > paidIntervals) throw new HostError(409, 'out_of_order');
+      spent += 5000n;
+      paidIntervals++;
+      paidThrough = Math.max(paidThrough, t) + 30_000;
+      return { paidIntervals, paidThrough, duplicate: false };
+    },
+    status: async (id) => ({ id, offerId: OFFER.id, job: JOB, state: 'running', createdAt: t0, paidIntervals, paidThrough }),
+    output: async () => Buffer.alloc(0),
+    outputPart: async () => { throw new Error('no output'); },
+    spent: () => spent,
+  };
+  const r = await runLease(api, OFFER, JOB, { maxIntervals: 2, now: () => t, sleep: async (ms) => void (t += ms) });
+  // Tick 0 paid at t0, tick 1 at t0 + 15 s returned unpaid duplicate (paidIntervals=3, paidThrough=t0 + 90 s),
+  // resynced to index 3 and waited until t0 + 75 s to pay its 2nd real tick, then watched out to t0 + 120 s.
+  assert.deepEqual(sent, [
+    { index: 0, at: t0 },
+    { index: 1, at: t0 + 15_000 },
+    { index: 3, at: t0 + 75_000 },
+  ]);
+  assert.equal(r.spent, 2n * 5000n);
+  assert.equal(r.lease.paidIntervals, 4);
+  assert.equal(t, t0 + 120_000);
+
+  // 2. Settling x402 host (testHost / httpHostApi): a 200 duplicate response DOES charge tickPrice on-chain,
+  // so maxIntervals still caps total settled spend and paidUntil still advances to the host's paidThrough.
+  const h = await testHost();
+  try {
+    const ht0 = h.clock.t;
+    let tickCalls = 0;
+    h.hook = async (kind, send) => {
+      if (kind === 'tick' && ++tickCalls === 2) {
+        const cur = h.store.all()[0]!;
+        h.store.put({ ...cur, paidIntervals: 2, paidThrough: ht0 + 60_000 });
+      }
+      return send();
+    };
+    const hr = await runLease(h.api, OFFER, JOB, { maxIntervals: 2, now: () => h.clock.t, sleep: h.sleep });
+    assert.equal(h.sent.tick, 2);
+    assert.equal(hr.spent, 2n * 5000n);
+    assert.equal(h.clock.t, ht0 + 60_000);
+  } finally {
+    h.close();
+  }
+});

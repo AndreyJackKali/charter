@@ -122,7 +122,7 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
   let paidUntil: number | undefined;
   /** The next tick index to send. */
   let ticksSent = 0;
-  /** Ticks this call has paid: the spend cap, whatever another payer buys on the same lease. */
+  /** Ticks (or settled duplicates) this call has paid: the spend cap, whatever another payer buys on the same lease. */
   let ticksPaid = 0;
   let races = 0;
   if (attach) {
@@ -137,13 +137,22 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
   const pay = async (): Promise<{ ended: RunLeaseResult } | { advanced: Lease } | { hostPaidThrough: boolean }> => {
     const index = ticksSent++;
     const sentAt = now();
+    const paidBefore = api.spent();
     try {
       const t = await api.tick(leaseId, index);
-      ticksPaid++;
+      // After maxIntervals unpaid races, count further unpaid duplicates as paid so a broken host cannot loop.
+      if (!t.duplicate || api.spent() > paidBefore || races >= opts.maxIntervals) ticksPaid++;
+      else races++;
       emit({ kind: 'ticked', index, paidIntervals: t.paidIntervals });
-      // The host extends the paid time by one interval from its current end, so the local estimate
-      // does the same, starting from when the first tick was sent.
-      if (!t.duplicate || paidUntil === undefined) paidUntil = (paidUntil ?? sentAt) + intervalMs;
+      if (t.duplicate) {
+        if (t.paidIntervals > ticksSent) ticksSent = t.paidIntervals;
+        if (t.paidThrough !== undefined && (paidUntil === undefined || t.paidThrough > paidUntil)) paidUntil = t.paidThrough;
+        else if (paidUntil === undefined) paidUntil = sentAt + intervalMs;
+      } else {
+        // The host extends the paid time by one interval from its current end, so the local estimate
+        // does the same, starting from when the first tick was sent.
+        paidUntil = (paidUntil ?? sentAt) + intervalMs;
+      }
       return { hostPaidThrough: t.paidThrough !== undefined };
     } catch (e) {
       if (e instanceof HostError && e.status === 409 && (e.error === 'lease_done' || e.error === 'not_running')) {
