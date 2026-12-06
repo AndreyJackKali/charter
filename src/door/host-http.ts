@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { decodePaymentRequiredHeader } from '@x402/core/http';
+import { decodePaymentRequiredHeader, decodePaymentResponseHeader } from '@x402/core/http';
 import type { ChannelConfig, ClientEvmSigner } from '@x402/evm';
 import { BatchSettlementEvmScheme, computeChannelId, readChannelBalanceAndTotalClaimed } from '@x402/evm/batch-settlement/client';
 import { FileClientChannelStorage } from '@x402/evm/batch-settlement/client/file-storage';
@@ -587,11 +587,28 @@ async function withTimeout<T>(ms: number, fn: (signal: AbortSignal) => Promise<T
 interface Answer {
   status: number;
   body: unknown;
+  /** Why the host's facilitator refused to settle the payment, when the answer says (settleReasonOfAnswer). */
+  reason?: string;
+}
+
+/**
+ * The facilitator's reason for a failed settlement, from the PAYMENT-RESPONSE header of a host's answer. The
+ * x402 middleware answers a failed settlement 402 with an empty body, so this header is the only place the
+ * reason is. Only a plain code is taken (letters, digits, `_`, `-`, `.`, `:`, up to 120): it is logged and shown.
+ */
+export function settleReasonOfAnswer(header: string | null): string | undefined {
+  if (!header) return undefined;
+  try {
+    const r = decodePaymentResponseHeader(header) as { success?: unknown; errorReason?: unknown };
+    return r.success !== true && typeof r.errorReason === 'string' && /^[A-Za-z0-9_.:-]{1,120}$/.test(r.errorReason) ? r.errorReason : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function hostErrorOf(a: Answer): HostError {
   const e = (a.body as { error?: unknown } | null)?.error;
-  return new HostError(a.status, typeof e === 'string' ? e : 'unknown');
+  return new HostError(a.status, typeof e === 'string' ? e : (a.reason ?? 'unknown'));
 }
 
 const ok = (a: Answer): boolean => a.status >= 200 && a.status < 300;
@@ -651,7 +668,9 @@ export function httpHostApi(
       } catch {
         // Not JSON: kept as text.
       }
-      return { status: res.status, body: parsed };
+      const reason = res.status >= 400 ? settleReasonOfAnswer(res.headers.get('payment-response')) : undefined;
+      if (reason !== undefined) console.error(`charter-door: host ${o.hostId} did not settle a payment on ${path}: ${reason}`);
+      return { status: res.status, body: parsed, ...(reason === undefined ? {} : { reason }) };
     }, longer && { ms: longMs, hook: longer });
   }
 

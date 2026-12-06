@@ -199,6 +199,8 @@ export function webHandler(deps: HostDeps): express.RequestHandler {
     if (!lease) return void res.status(404).json({ error: 'not_found' });
     const { web } = (req.body ?? {}) as { web?: unknown };
     if (typeof web !== 'boolean') return void res.status(400).json({ error: 'bad_request' });
+    // A lease that is over has no web address to turn off: the door stops asking.
+    if (!isLive(lease)) return void res.status(409).json({ error: 'not_live' });
     const { WEB: _was, ...args } = lease.job.args;
     const { access: _access, ...rest } = lease;
     deps.store.put({ ...rest, job: { ...lease.job, args: web ? args : { ...args, WEB: '0' } } });

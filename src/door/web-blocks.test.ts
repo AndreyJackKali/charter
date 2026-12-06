@@ -84,3 +84,20 @@ test('enforceWeb: skips a stopped lease and a host with no web names, never turn
   await pass(true);
   assert.deepEqual(h.calls, [['l1', false]], 'a grant home stays off when its block is lifted');
 });
+
+test('enforceWeb: a lease its host says is over (409) is done with: not sent again, and not logged as a failure', async () => {
+  const blocks = new WebBlocks();
+  blocks.set(A, true, T0);
+  const calls: string[] = [];
+  const logs: string[] = [];
+  const web = async (leaseId: string) => {
+    calls.push(leaseId);
+    if (leaseId === 'dead') throw Object.assign(new Error('host answered 409 not_live'), { status: 409 });
+  };
+  const applied = new Map<string, boolean>();
+  const pass = () => enforceWeb({ blocks, leases: () => [lease('dead', A), lease('l1', A)], web, applied, onGrant: () => false, log: (m) => void logs.push(m) });
+  await pass();
+  await pass();
+  assert.deepEqual(calls, ['dead', 'l1'], 'each asked once');
+  assert.deepEqual(logs, ['web off for lease l1 (home 0123456789abcdef)'], 'only the live lease is reported');
+});

@@ -92,7 +92,8 @@ export interface WebLease {
  * One pass: every lease the door still pays, on a home that has a block (set or lifted) and a host with
  * web names, is told its state once: off while blocked, on again once the block is lifted, unless the
  * home is on a grant (a grant's home never has a web address). `applied` remembers what each lease was
- * last told, so a pass with nothing new sends nothing; a call that fails is sent again on the next pass.
+ * last told, so a pass with nothing new sends nothing; a call that fails is sent again on the next pass,
+ * unless the host answers that the lease is over (409), which ends the matter for that lease.
  */
 export async function enforceWeb(d: {
   blocks: WebBlocks;
@@ -117,6 +118,11 @@ export async function enforceWeb(d: {
       d.applied.set(l.leaseId, on);
       d.log?.(`web ${on ? 'on' : 'off'} for lease ${l.leaseId} (home ${l.homeId})`);
     } catch (e) {
+      // The host says the lease is over (409 not_live): nothing to turn off, and nothing to try again.
+      if ((e as { status?: unknown } | null)?.status === 409) {
+        d.applied.set(l.leaseId, on);
+        continue;
+      }
       d.log?.(`web ${on ? 'on' : 'off'} for lease ${l.leaseId} failed, will try again: ${e instanceof Error ? e.message : String(e)}`);
     }
   }

@@ -188,3 +188,14 @@ test('POST /v1/leases/:id/web is the door\'s alone, for a lease the host holds, 
     t.done();
   }
 });
+
+test('POST /v1/leases/:id/web on a lease that is over answers 409 not_live and changes nothing', async () => {
+  const t = await setup();
+  try {
+    t.store.put({ id: LID, offerId: 'o1', job: HOME_JOB, state: 'closed', closedReason: 'missed_tick', createdAt: T0, paidIntervals: 0, homeId: 'a'.repeat(16) });
+    assert.deepEqual(await t.signed('POST', `/v1/leases/${LID}/web`, { web: false }), { status: 409, body: { error: 'not_live' } });
+    assert.equal('WEB' in t.store.get(LID)!.job.args, false);
+  } finally {
+    t.done();
+  }
+});

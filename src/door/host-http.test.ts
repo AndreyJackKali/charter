@@ -734,3 +734,23 @@ test('web: the door turns a lease\'s web address off and on at its host, signed 
     t.done();
   }
 });
+
+test('a tick whose settlement the host\'s facilitator refused names the facilitator\'s reason, not "unknown"', async () => {
+  // As the x402 middleware answers a failed settlement: 402, an empty body, the reason in PAYMENT-RESPONSE.
+  const gate: Gate = async (req, res) => {
+    if (req.get('payment-signature') === undefined && req.get('x-payment') === undefined) {
+      res.setHeader('PAYMENT-REQUIRED', encodePaymentRequiredHeader({ x402Version: 2, resource: { url: req.originalUrl }, accepts: [ASK] }));
+      return void res.status(402).json({});
+    }
+    res.setHeader('PAYMENT-RESPONSE', encodePaymentResponseHeader({ success: false, errorReason: 'deposit_transaction_failed', transaction: '', network: 'eip155:8453' }));
+    res.status(402).json({});
+  };
+  const t = await setup(gate);
+  try {
+    const api = t.apiFor();
+    const { leaseId } = await api.open(JOB);
+    await assert.rejects(api.tick(leaseId, 0), (e: unknown) => e instanceof HostError && e.status === 402 && e.error === 'deposit_transaction_failed');
+  } finally {
+    t.done();
+  }
+});
