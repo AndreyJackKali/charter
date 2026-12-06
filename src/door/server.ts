@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import { HostError, type HostApi, type OpenResult } from '../tenant/host-api.js';
+import { HostError, type HostApi, type OpenResult, type OutputPart } from '../tenant/host-api.js';
 import { JOB_IMAGES, homeIdOf, isHomeImage, jobFromBody } from '../jobs.js';
 import { ALLOWED_MOVES as ALLOWANCE_MOVES, KEEP_HOME_FROM_HOURS, BadMove as AllowanceBadMove, LIVE_STATES as ALLOWANCE_LIVE, billerView, personMessage, ownerView as allowanceOwnerView, pageView as allowancePageView, validatePermission, validateRequest as validateAllowanceRequest, type AllowanceState, type AllowanceStore, type EndReason } from './allowances.js';
 import { mountMcp } from './mcp.js';
@@ -12,7 +12,7 @@ import type { JobSpec, Lease, Micro, Offer } from '../types.js';
 import { DeadlinePassedError, SendTimeoutError } from '../errors.js';
 import { socialView, type SocialOptin } from './optin-codes.js';
 import { offerOfSnapshot, snapshotOffer, type DoorLedger, type LeaseOutcome, type LossKind } from './ledger.js';
-import { CapitalCapError, DepositPendingError, DepositTimeoutError } from './host-http.js';
+import { CapitalCapError, DepositPendingError, DepositTimeoutError, MAX_OUTPUT_PARTS } from './host-http.js';
 import { publicRecord, rankOffers, type HostRecord, type HostRegistry } from './hosts.js';
 import { hostRoutes } from './hosts-routes.js';
 import { slidingLimit } from './limit.js';
@@ -190,10 +190,21 @@ const REFERRAL_HOW =
 const DECLARES_PER_HOUR = 60;
 /** A lease with no finished output to sign. */
 class NoOutputError extends Error {}
-/** An output part as the host answers it, or undefined when `v` is not one. */
-function asPart(v: unknown): { parts: number; data: string } | undefined {
-  const p = v as { parts?: unknown; data?: unknown } | null;
-  return p && typeof p === 'object' && typeof p.data === 'string' && typeof p.parts === 'number' && Number.isSafeInteger(p.parts) && p.parts >= 1 ? { parts: p.parts, data: p.data } : undefined;
+/** Max decoded bytes in one output part (matches src/host/loop.ts OUTPUT_PART_BYTES: 48 KiB). */
+const OUTPUT_PART_BYTES = 48 * 1024;
+const PART_BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+/** Max base64 characters in one 48 KiB output part: ceil(49152 / 3) * 4 = 65536. */
+const MAX_PART_DATA_CHARS = Math.ceil(OUTPUT_PART_BYTES / 3) * 4;
+/** An output part as the host answers it for index `part`, or undefined when `v` is not one. */
+function asPart(v: unknown, part: number): OutputPart | undefined {
+  const p = v as { part?: unknown; parts?: unknown; data?: unknown } | null;
+  if (!p || typeof p !== 'object') return undefined;
+  if (p.part !== part || typeof p.parts !== 'number' || !Number.isSafeInteger(p.parts) || p.parts < 1 || p.parts > MAX_OUTPUT_PARTS || part >= p.parts) {
+    return undefined;
+  }
+  if (typeof p.data !== 'string' || p.data.length > MAX_PART_DATA_CHARS || !PART_BASE64.test(p.data)) return undefined;
+  if (Buffer.from(p.data, 'base64').length > OUTPUT_PART_BYTES) return undefined;
+  return { part, parts: p.parts, data: p.data };
 }
 class BudgetError extends Error {}
 
@@ -391,7 +402,7 @@ export function doorApp(deps: DoorDeps): express.Express {
   /** What the door last read from the host for each lease, and any read in flight. */
   const statuses = new Map<string, { lease: Lease; at: number }>();
   const statusInflight = new Map<string, Promise<Lease>>();
-  const partInflight = new Map<string, Promise<unknown>>();
+  const partInflight = new Map<string, Promise<OutputPart>>();
   /** Leases with a tick in flight: one at a time. */
   const ticking = new Set<string>();
   /** Payment keys claimed by a request that has not finished verifying. */
@@ -1258,18 +1269,39 @@ export function doorApp(deps: DoorDeps): express.Express {
     }
   });
 
+  /** A valid part kept on disk, or undefined when it is not there (or is damaged). */
+  const storedPart = (id: string, part: number): OutputPart | undefined => {
+    let text: string;
+    try {
+      text = readFileSync(partFile(id, part), 'utf8');
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw e;
+    }
+    try {
+      return asPart(JSON.parse(text), part);
+    } catch {
+      return undefined;
+    }
+  };
+
   /**
-   * Output part `part` of `id` from its host, kept on disk: one of the lease's paid reads, shared by every caller
-   * that asks while it is in flight. Rejects with BudgetError or CapacityError when the lease has no read left.
+   * Output part `part` of `id` from its host, validated and kept on disk: one of the lease's paid reads, shared by
+   * every caller that asks while it is in flight. Rejects with BudgetError or CapacityError when the lease has no
+   * read left, or HostError(502, 'bad_host_answer') when the host's answer is not a valid part (never caching it).
    */
-  const fetchPart = async (id: string, part: number): Promise<unknown> => {
+  const fetchPart = async (id: string, part: number, expectedParts?: number): Promise<OutputPart> => {
     const key = `${id}:${part}`;
     let fetching = partInflight.get(key);
     if (!fetching) {
       spendRead(id);
       fetching = (async () => {
         const api = deps.api(leaseOffer(id));
-        const answer = await unpaid(api, () => api.outputPart(id, part));
+        const raw = await unpaid(api, () => api.outputPart(id, part));
+        const answer = asPart(raw, part);
+        if (!answer || (expectedParts !== undefined && answer.parts !== expectedParts)) {
+          throw new HostError(502, 'bad_host_answer');
+        }
         mkdirSync(join(deps.dataDir, 'output', id), { recursive: true, mode: 0o700 });
         const file = partFile(id, part);
         writeFileSync(`${file}.tmp`, JSON.stringify(answer), { mode: 0o600 });
@@ -1280,7 +1312,9 @@ export function doorApp(deps: DoorDeps): express.Express {
       const clear = () => void partInflight.delete(key);
       fetching.then(clear, clear);
     }
-    return fetching;
+    const got = await fetching;
+    if (expectedParts !== undefined && got.parts !== expectedParts) throw new HostError(502, 'bad_host_answer');
+    return got;
   };
 
   if (deps.receiptSigner) {
@@ -1305,17 +1339,6 @@ export function doorApp(deps: DoorDeps): express.Express {
         payer: payer !== undefined && !notRenters.includes(payer) ? payer : undefined,
       };
     };
-    /** A part kept on disk, or undefined when it is not there (or is not a part). */
-    const storedPart = (id: string, part: number): { parts: number; data: string } | undefined => {
-      let text: string;
-      try {
-        text = readFileSync(partFile(id, part), 'utf8');
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-        throw e;
-      }
-      return asPart(JSON.parse(text));
-    };
     /**
      * The whole output of a job. From disk alone when every part is there (a host lists parts only for a finished
      * job, so a full set on disk is a finished output); otherwise the status must say `done`, and each missing part
@@ -1334,12 +1357,12 @@ export function doorApp(deps: DoorDeps): express.Express {
       }
       if (parts === undefined || stored.length !== parts) {
         const lease = await leaseStatus(id);
-        if (lease.state !== 'done' || lease.outputParts === undefined || lease.outputParts < 1) return null;
+        if (lease.state !== 'done' || lease.outputParts === undefined || !Number.isSafeInteger(lease.outputParts) || lease.outputParts < 1 || lease.outputParts > MAX_OUTPUT_PARTS) return null;
         parts = lease.outputParts;
         stored = [];
         for (let n = 0; n < parts; n++) {
-          const p = storedPart(id, n) ?? asPart(await fetchPart(id, n));
-          if (!p || p.parts !== parts) throw new HostError(502, 'bad_host_answer');
+          const cached = storedPart(id, n);
+          const p = cached && cached.parts === parts ? cached : await fetchPart(id, n, parts);
           stored.push(p);
         }
       }
@@ -1407,20 +1430,21 @@ export function doorApp(deps: DoorDeps): express.Express {
 
   app.get('/v1/leases/:id/output/:part', async (req, res) => {
     const raw = req.params.part as string;
-    if (!NON_NEG_INT.test(raw) || !Number.isSafeInteger(Number(raw))) return void res.status(404).json({ error: 'not_found' });
+    if (!NON_NEG_INT.test(raw) || !Number.isSafeInteger(Number(raw)) || Number(raw) >= MAX_OUTPUT_PARTS) {
+      return void res.status(404).json({ error: 'not_found' });
+    }
     const id = known(req, res);
     if (!id) return;
     const part = Number(raw);
     try {
-      // A part already fetched is never fetched again, even across a restart.
-      try {
-        return void res.type('json').send(readFileSync(partFile(id, part), 'utf8'));
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
-      }
+      // A valid part already fetched is never fetched again, even across a restart.
+      const cached = storedPart(id, part);
+      if (cached) return void res.json(cached);
       const parts = (await leaseStatus(id)).outputParts;
-      if (parts === undefined || part >= parts) return void res.status(404).json({ error: 'not_found' });
-      res.json(await fetchPart(id, part));
+      if (parts === undefined || !Number.isSafeInteger(parts) || parts < 1 || parts > MAX_OUTPUT_PARTS || part >= parts) {
+        return void res.status(404).json({ error: 'not_found' });
+      }
+      res.json(await fetchPart(id, part, parts));
     } catch (e) {
       failRead(res, e);
     }

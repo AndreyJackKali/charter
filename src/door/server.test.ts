@@ -2956,3 +2956,51 @@ test('a home is opened with WEB=0 when the door says it gets no web address, on 
   assert.deepEqual(await run({ ...terms, http: true }, false), { SSH_KEYS: key }, 'any other home keeps its web address');
   assert.deepEqual(await run(terms, true), { SSH_KEYS: key }, 'a host with no web names is sent nothing new');
 });
+
+test('output and receipt: a malformed host 200 part answers 502 bad_host_answer without poisoning disk or signing wrong bytes', async () => {
+  const badAnswers: unknown[] = [
+    '<html>maintenance</html>',
+    { part: 1, parts: 2, data: Buffer.from('p0').toString('base64') },
+    { part: 0, parts: 3, data: Buffer.from('p0').toString('base64') },
+    { part: 0, parts: 2, data: 'not-base64!' },
+  ];
+  let idx = 0;
+  const state = { now: lease() };
+  const host = receiptHost(state, {
+    outputPart: async (_id, part): Promise<OutputPart> => {
+      if (idx < badAnswers.length) return badAnswers[idx++] as OutputPart;
+      if (part === 1 && idx === badAnswers.length) {
+        idx++;
+        return { part: 0, parts: 2, data: Buffer.from('p0').toString('base64') };
+      }
+      return { part, parts: 2, data: Buffer.from(`p${part}`).toString('base64') };
+    },
+  });
+  const d = await start(host, { receiptSigner: RECEIPT_SIGNER });
+  try {
+    await finishedJob(d, state);
+    for (let i = 0; i < badAnswers.length; i++) {
+      const r = await d.get(`/v1/leases/${LEASE}/output/0`);
+      assert.equal(r.status, 502, `bad part ${i}`);
+      assert.deepEqual(await r.json(), { error: 'bad_host_answer' });
+      assert.equal(existsSync(join(d.dir, 'output', LEASE, '0.json')), false, 'bad part never cached on disk');
+    }
+    // Host recovers for part 0, then returns part 0 again when asked for part 1 during receipt signing.
+    const ok0 = await d.get(`/v1/leases/${LEASE}/output/0`);
+    assert.equal(ok0.status, 200);
+    assert.deepEqual(await ok0.json(), { part: 0, parts: 2, data: Buffer.from('p0').toString('base64') });
+
+    const badReceipt = await d.get(`/v1/leases/${LEASE}/receipt`);
+    assert.equal(badReceipt.status, 502);
+    assert.deepEqual(await badReceipt.json(), { error: 'bad_host_answer' });
+    assert.equal(existsSync(join(d.dir, 'receipts', `${LEASE}.json`)), false);
+
+    // Once part 1 is valid too, the receipt signs the true joined output.
+    const goodReceipt = await d.get(`/v1/leases/${LEASE}/receipt`);
+    assert.equal(goodReceipt.status, 200);
+    const s = (await goodReceipt.json()) as SignedReceipt;
+    assert.equal(s.receipt.sha256, sha256Hex(OUTPUT));
+  } finally {
+    d.close();
+  }
+});
