@@ -24,6 +24,10 @@ export const LEASE_ID = /^[0-9a-f]{32}$/;
 
 /** Longest text handed back for one page or one stream, so a tool answer stays readable. */
 export const MAX_TEXT = 20_000;
+/** Most fetch pages decoded inline (matches the fetch job's 5-URL limit), and whole-output character ceiling. */
+export const MAX_PAGES = 5;
+export const MAX_DECODED_CHARS = 160_000;
+const MAX_SIGNAL_CHARS = 64;
 /** The most output parts and bytes read for one lease, whatever the door says there are. */
 export const MAX_PARTS = 64;
 export const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
@@ -319,6 +323,61 @@ export async function lease(d: Pick<Deps, 'get' | 'now'>, leaseId: string): Prom
   return { view, raw: r.body };
 }
 
+function decodeOutputText(text: string, raw: string): unknown {
+  let out: unknown;
+  try {
+    out = JSON.parse(text);
+  } catch {
+    return { raw: cut(text) };
+  }
+  let decoded: unknown;
+  if (out !== null && typeof out === 'object' && !Array.isArray(out)) {
+    const rec = out as Record<string, unknown>;
+    if (Array.isArray(rec.pages)) {
+      const total = rec.pages.length;
+      decoded = {
+        pages: rec.pages.slice(0, MAX_PAGES).map((p: unknown) => {
+          const o = p !== null && typeof p === 'object' && !Array.isArray(p) ? (p as Record<string, unknown>) : undefined;
+          return {
+            ...(typeof o?.url === 'string' ? { url: cut(o.url) } : {}),
+            ...(typeof o?.error === 'string' && o.error.length > 0 ? { error: cut(o.error) } : {}),
+            text: cut(o?.text),
+            screenshot: o?.jpegBase64 ? 'taken (not returned here; it is in the raw output part)' : 'none',
+          };
+        }),
+        ...(total > MAX_PAGES ? { note: `showing the first ${MAX_PAGES} of ${total} pages; ${raw}` } : {}),
+      };
+    } else if (
+      typeof rec.stdout === 'string' ||
+      (Object.hasOwn(rec, 'exitCode') && (rec.exitCode === null || (typeof rec.exitCode === 'number' && Number.isInteger(rec.exitCode))))
+    ) {
+      const py: Record<string, unknown> = {};
+      if (rec.kind === 'python') py.kind = 'python';
+      if (Object.hasOwn(rec, 'exitCode') && (rec.exitCode === null || (typeof rec.exitCode === 'number' && Number.isInteger(rec.exitCode)))) {
+        py.exitCode = rec.exitCode;
+      }
+      if (Object.hasOwn(rec, 'signal') && (rec.signal === null || typeof rec.signal === 'string')) {
+        py.signal = typeof rec.signal === 'string' ? rec.signal.slice(0, MAX_SIGNAL_CHARS) : null;
+      }
+      if (typeof rec.timedOut === 'boolean') py.timedOut = rec.timedOut;
+      if (typeof rec.seconds === 'number' && Number.isFinite(rec.seconds)) py.seconds = rec.seconds;
+      py.stdout = cut(rec.stdout);
+      py.stderr = cut(rec.stderr);
+      if (typeof rec.stdoutTruncated === 'boolean') py.stdoutTruncated = rec.stdoutTruncated;
+      if (typeof rec.stderrTruncated === 'boolean') py.stderrTruncated = rec.stderrTruncated;
+      decoded = py;
+    } else {
+      decoded = { raw: cut(text) };
+    }
+  } else {
+    decoded = { raw: cut(text) };
+  }
+  if (JSON.stringify(decoded, null, 2).length > MAX_DECODED_CHARS) {
+    return { note: `the decoded output is over ${MAX_DECODED_CHARS} characters; ${raw}`, raw: cut(text) };
+  }
+  return decoded;
+}
+
 /** A finished job's output, decoded: a python job's streams and exit code, or a fetch job's pages without the screenshots. */
 export async function output(d: Pick<Deps, 'get'>, leaseId: string, parts: number): Promise<unknown> {
   if (!Number.isSafeInteger(parts) || parts < 1 || parts > MAX_PARTS) throw new Error(`the lease names ${parts} output parts; at most ${MAX_PARTS} are read`);
@@ -332,28 +391,8 @@ export async function output(d: Pick<Deps, 'get'>, leaseId: string, parts: numbe
     if (bytes > MAX_OUTPUT_BYTES) throw new Error(`the output is over ${MAX_OUTPUT_BYTES} bytes; not read further`);
     chunks.push(chunk);
   }
-  const text = Buffer.concat(chunks).toString('utf8');
-  let out: any;
-  try {
-    out = JSON.parse(text);
-  } catch {
-    return { raw: cut(text) };
-  }
-  if (Array.isArray(out?.pages)) {
-    return {
-      pages: out.pages.map((p: any) => ({
-        url: p.url,
-        ...(p.error ? { error: p.error } : {}),
-        text: cut(p.text),
-        screenshot: p.jpegBase64 ? 'taken (not returned here; it is in the raw output part)' : 'none',
-      })),
-    };
-  }
-  if (out && typeof out === 'object' && ('stdout' in out || 'exitCode' in out)) {
-    const { stdout, stderr, ...rest } = out;
-    return { ...rest, stdout: cut(stdout), stderr: cut(stderr) };
-  }
-  return out;
+  const raw = `the whole output is at /v1/leases/${leaseId}/output/<part>, part from 0 to ${parts - 1}`;
+  return decodeOutputText(Buffer.concat(chunks).toString('utf8'), raw);
 }
 
 export interface JobResult {

@@ -11,6 +11,7 @@ import type express from 'express';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
+import { MAX_URLS } from '../jobs.js';
 import { slidingLimit } from './limit.js';
 
 /** JSON-RPC posts one caller may make in a minute. A client spends three on connecting and listing tools. */
@@ -23,6 +24,9 @@ const CALL_TIMEOUT_MS = 25_000;
 const MAX_PARTS = 16;
 const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 const MAX_TEXT = 20_000;
+const MAX_PAGES = MAX_URLS;
+const MAX_SIGNAL_CHARS = 64;
+const MAX_DECODED_CHARS = 160_000;
 
 const INSTRUCTIONS =
   'Charter rents a sandboxed machine by the hour, paid in USDC on Base over x402, with no account. This remote server is free and read-mostly: it lists the machines on sale, reads a lease, pitches the grant fund for a free month of a home, and reads a grant or a referral address. It holds no wallet and cannot pay. To rent, call charter_how_to_rent: either make one x402 call to POST https://charterhome.dev/v1/rent with your own wallet, or run the local server `npx -y charter-mcp`, which has paid tools and its own capped wallet. Hosts are run by independent operators, not vetted by Charter, and an operator can see what runs on its machine.';
@@ -86,9 +90,64 @@ function doorOf(req: express.Request): Door {
 
 const errorOf = (r: Answer): string => (typeof r.body?.error === 'string' ? r.body.error.slice(0, 60) : `status ${r.status}`);
 const cut = (s: unknown): string => {
-  const t = typeof s === 'string' ? s : s === undefined || s === null ? '' : String(s);
+  const t = typeof s === 'string' ? s : '';
   return t.length > MAX_TEXT ? `${t.slice(0, MAX_TEXT)}\n[cut: ${t.length - MAX_TEXT} more characters; the whole output is at /v1/leases/<leaseId>/output/<part>]` : t;
 };
+
+function decodeOutputText(text: string, raw: string): unknown {
+  let out: unknown;
+  try {
+    out = JSON.parse(text);
+  } catch {
+    return { raw: cut(text) };
+  }
+  let decoded: unknown;
+  if (out !== null && typeof out === 'object' && !Array.isArray(out)) {
+    const rec = out as Record<string, unknown>;
+    if (Array.isArray(rec.pages)) {
+      const total = rec.pages.length;
+      decoded = {
+        pages: rec.pages.slice(0, MAX_PAGES).map((p: unknown) => {
+          const o = p !== null && typeof p === 'object' && !Array.isArray(p) ? (p as Record<string, unknown>) : undefined;
+          return {
+            ...(typeof o?.url === 'string' ? { url: cut(o.url) } : {}),
+            ...(typeof o?.error === 'string' && o.error.length > 0 ? { error: cut(o.error) } : {}),
+            text: cut(o?.text),
+            screenshot: o?.jpegBase64 ? 'taken (not returned here; it is in the raw output part)' : 'none',
+          };
+        }),
+        ...(total > MAX_PAGES ? { note: `showing the first ${MAX_PAGES} of ${total} pages; ${raw}` } : {}),
+      };
+    } else if (
+      typeof rec.stdout === 'string' ||
+      (Object.hasOwn(rec, 'exitCode') && (rec.exitCode === null || (typeof rec.exitCode === 'number' && Number.isInteger(rec.exitCode))))
+    ) {
+      const py: Record<string, unknown> = {};
+      if (rec.kind === 'python') py.kind = 'python';
+      if (Object.hasOwn(rec, 'exitCode') && (rec.exitCode === null || (typeof rec.exitCode === 'number' && Number.isInteger(rec.exitCode)))) {
+        py.exitCode = rec.exitCode;
+      }
+      if (Object.hasOwn(rec, 'signal') && (rec.signal === null || typeof rec.signal === 'string')) {
+        py.signal = typeof rec.signal === 'string' ? rec.signal.slice(0, MAX_SIGNAL_CHARS) : null;
+      }
+      if (typeof rec.timedOut === 'boolean') py.timedOut = rec.timedOut;
+      if (typeof rec.seconds === 'number' && Number.isFinite(rec.seconds)) py.seconds = rec.seconds;
+      py.stdout = cut(rec.stdout);
+      py.stderr = cut(rec.stderr);
+      if (typeof rec.stdoutTruncated === 'boolean') py.stdoutTruncated = rec.stdoutTruncated;
+      if (typeof rec.stderrTruncated === 'boolean') py.stderrTruncated = rec.stderrTruncated;
+      decoded = py;
+    } else {
+      decoded = { raw: cut(text) };
+    }
+  } else {
+    decoded = { raw: cut(text) };
+  }
+  if (JSON.stringify(decoded, null, 2).length > MAX_DECODED_CHARS) {
+    return { note: `the decoded output is over ${MAX_DECODED_CHARS} characters; ${raw}`, raw: cut(text) };
+  }
+  return decoded;
+}
 
 /** A finished job's output, decoded: a python job's streams and exit code, or a fetch job's pages without the screenshots. */
 async function outputOf(door: Door, leaseId: string, parts: number): Promise<unknown> {
@@ -104,28 +163,7 @@ async function outputOf(door: Door, leaseId: string, parts: number): Promise<unk
     if (bytes > MAX_OUTPUT_BYTES) return { note: `the output is over ${MAX_OUTPUT_BYTES} bytes, more than this server reads; ${raw}` };
     chunks.push(chunk);
   }
-  const text = Buffer.concat(chunks).toString('utf8');
-  let out: any;
-  try {
-    out = JSON.parse(text);
-  } catch {
-    return { raw: cut(text) };
-  }
-  if (Array.isArray(out?.pages)) {
-    return {
-      pages: out.pages.map((p: any) => ({
-        url: p?.url,
-        ...(p?.error ? { error: p.error } : {}),
-        text: cut(p?.text),
-        screenshot: p?.jpegBase64 ? 'taken (not returned here; it is in the raw output part)' : 'none',
-      })),
-    };
-  }
-  if (out && typeof out === 'object' && ('stdout' in out || 'exitCode' in out)) {
-    const { stdout, stderr, ...rest } = out;
-    return { ...rest, stdout: cut(stdout), stderr: cut(stderr) };
-  }
-  return out;
+  return decodeOutputText(Buffer.concat(chunks).toString('utf8'), raw);
 }
 
 const text = (o: unknown) => ({ content: [{ type: 'text' as const, text: typeof o === 'string' ? o : JSON.stringify(o, null, 2) }] });

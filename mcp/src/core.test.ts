@@ -557,3 +557,76 @@ test('referralStatus refuses a bad address before any request and maps the door\
   const other = fake({ [`/v1/referrals/${REF}`]: { status: 500, body: {} } });
   await assert.rejects(referralStatus(other, REF), /answered 500/);
 });
+
+test('output bounds url, error, page count, python extra fields, unknown JSON shapes, null pages, and total serialized size', async () => {
+  const decodeRaw = (rawText: string) => {
+    const d = fake({
+      [`/v1/leases/${ID}/output/0`]: { status: 200, body: { part: 0, parts: 1, data: Buffer.from(rawText, 'utf8').toString('base64') } },
+    });
+    return output(d, ID, 1) as Promise<any>;
+  };
+
+  // 1. Null/non-object page entries do not throw, and long url/error strings are cut.
+  const bigUrl = `https://a.example/${'u'.repeat(MAX_TEXT + 200)}`;
+  const bigErr = 'e'.repeat(MAX_TEXT + 150);
+  const pagesOut = await decodeRaw(JSON.stringify({ pages: [null, 42, { url: bigUrl, error: bigErr, text: 'ok', jpegBase64: 'AAAA' }] }));
+  assert.equal(pagesOut.pages.length, 3);
+  assert.deepEqual(pagesOut.pages[0], { text: '', screenshot: 'none' });
+  assert.deepEqual(pagesOut.pages[1], { text: '', screenshot: 'none' });
+  assert.ok(pagesOut.pages[2].url.length < MAX_TEXT + 100);
+  assert.match(pagesOut.pages[2].url, /\[cut: /);
+  assert.ok(pagesOut.pages[2].error.length < MAX_TEXT + 100);
+  assert.match(pagesOut.pages[2].error, /\[cut: /);
+  assert.equal(pagesOut.pages[2].text, 'ok');
+  assert.match(pagesOut.pages[2].screenshot, /^taken/);
+
+  // 2. Page count is capped at 5 with a note when extra pages are dropped.
+  const manyOut = await decodeRaw(JSON.stringify({ pages: Array.from({ length: 20_000 }, () => ({})) }));
+  assert.equal(manyOut.pages.length, 5);
+  assert.match(manyOut.note, /first 5 of 20000 pages/);
+  assert.ok(JSON.stringify(manyOut, null, 2).length < 5_000);
+
+  // 3. Python output keeps only bounded known fields and drops extra fields.
+  const pyOut = await decodeRaw(JSON.stringify({
+    kind: 'python',
+    exitCode: 0,
+    signal: 'S'.repeat(500),
+    timedOut: 'not-a-bool',
+    seconds: 0.5,
+    stdout: 'hi\n',
+    stderr: '',
+    stdoutTruncated: true,
+    stderrTruncated: false,
+    blob: 'b'.repeat(200_000),
+  }));
+  assert.equal('blob' in pyOut, false);
+  assert.equal('timedOut' in pyOut, false);
+  assert.equal(pyOut.kind, 'python');
+  assert.equal(pyOut.exitCode, 0);
+  assert.equal(pyOut.seconds, 0.5);
+  assert.equal(pyOut.stdout, 'hi\n');
+  assert.equal(pyOut.stdoutTruncated, true);
+  assert.equal(pyOut.stderrTruncated, false);
+  assert.ok(pyOut.signal.length <= 64);
+
+  // 4. Unknown JSON shapes return cut raw text instead of uncut JSON.
+  for (const unknown of [
+    JSON.stringify({ blob: 'z'.repeat(MAX_TEXT + 500) }),
+    JSON.stringify(['z'.repeat(MAX_TEXT + 500)]),
+    JSON.stringify('z'.repeat(MAX_TEXT + 500)),
+  ]) {
+    const unkOut = await decodeRaw(unknown);
+    assert.equal(typeof unkOut.raw, 'string');
+    assert.ok(unkOut.raw.length < MAX_TEXT + 100);
+    assert.match(unkOut.raw, /\[cut: /);
+  }
+
+  // 5. Final serialized size guard bounds multi-field / JSON-escaped output as a whole.
+  const nul = '\u0000'.repeat(MAX_TEXT);
+  const ampOut = await decodeRaw(JSON.stringify({
+    pages: Array.from({ length: 5 }, () => ({ url: nul, error: nul, text: nul })),
+  }));
+  assert.ok(JSON.stringify(ampOut, null, 2).length <= 160_000);
+  assert.equal(typeof ampOut.note, 'string');
+  assert.equal(typeof ampOut.raw, 'string');
+});

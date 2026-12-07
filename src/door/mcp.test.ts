@@ -255,3 +255,103 @@ test('charter_receipt says so when the door signs no receipts', async () => {
     await d.close();
   }
 });
+
+test('charter_lease bounds decoded output across url, error, extra python fields, unknown shapes, page count, and total size', async () => {
+  const PART_BYTES = 48 * 1024;
+  const payloads = new Map<string, Buffer>();
+  let nextOpen = '';
+  const splitParts = (id: string) => {
+    const buf = payloads.get(id) ?? Buffer.from('{}');
+    const count = Math.max(1, Math.ceil(buf.length / PART_BYTES));
+    return { buf, count };
+  };
+  const api = host({
+    open: async () => ({ leaseId: nextOpen, state: 'awaiting_first_tick' }),
+    status: async (id) => {
+      const { count } = splitParts(id);
+      return { leaseId: id, state: 'done', createdAt: 1_000, paidIntervals: 1, paidThrough: 31_000, outputParts: count } as Lease;
+    },
+    outputPart: async (id, part) => {
+      const { buf, count } = splitParts(id);
+      const slice = buf.subarray(part * PART_BYTES, (part + 1) * PART_BYTES);
+      return { part, parts: count, data: slice.toString('base64') };
+    },
+  });
+  const d = await start({}, api);
+  try {
+    const c = await d.client();
+    let seq = 1;
+    const readWith = async (rawText: string) => {
+      const id = seq.toString(16).padStart(2, '0').repeat(16);
+      seq++;
+      nextOpen = id;
+      payloads.set(id, Buffer.from(rawText, 'utf8'));
+      assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, urls: ['https://example.com'] })).status, 200);
+      const r = await c.callTool({ name: 'charter_lease', arguments: { leaseId: id } });
+      assert.equal(isError(r), false, textOf(r));
+      const text = textOf(r);
+      return { text, body: JSON.parse(text) as { output: any } };
+    };
+
+    // 1. Huge page url and error are cut, and null page entries do not fail.
+    const big = 'u'.repeat(120_000);
+    const errBig = 'e'.repeat(120_000);
+    const rPages = await readWith(JSON.stringify({ pages: [{ url: `https://a.example/${big}`, error: errBig, text: 'ok' }, null] }));
+    assert.ok(rPages.body.output.pages[0].url.length < 21_000, `url was not cut: ${rPages.body.output.pages[0].url.length}`);
+    assert.match(rPages.body.output.pages[0].url, /\[cut: /);
+    assert.ok(rPages.body.output.pages[0].error.length < 21_000, `error was not cut: ${rPages.body.output.pages[0].error.length}`);
+    assert.match(rPages.body.output.pages[0].error, /\[cut: /);
+    assert.equal(rPages.body.output.pages[1].text, '');
+
+    // 2. Python output keeps only known python fields (bounded) and drops arbitrary extra fields.
+    const rPy = await readWith(JSON.stringify({
+      kind: 'python',
+      exitCode: 0,
+      signal: 'S'.repeat(500),
+      timedOut: false,
+      seconds: 0.25,
+      stdout: 'ok\n',
+      stderr: '',
+      stdoutTruncated: false,
+      stderrTruncated: true,
+      blob: 'b'.repeat(200_000),
+    }));
+    assert.equal('blob' in rPy.body.output, false);
+    assert.equal(rPy.body.output.kind, 'python');
+    assert.equal(rPy.body.output.exitCode, 0);
+    assert.equal(rPy.body.output.timedOut, false);
+    assert.equal(rPy.body.output.seconds, 0.25);
+    assert.equal(rPy.body.output.stdout, 'ok\n');
+    assert.equal(rPy.body.output.stderrTruncated, true);
+    assert.ok(rPy.body.output.signal.length <= 64);
+
+    // 3. Unknown JSON shapes (object, array, string) return cut raw text instead of uncut JSON.
+    for (const unknown of [
+      JSON.stringify({ blob: 'z'.repeat(120_000) }),
+      JSON.stringify(['z'.repeat(120_000)]),
+      JSON.stringify('z'.repeat(120_000)),
+    ]) {
+      const rUnk = await readWith(unknown);
+      assert.equal(typeof rUnk.body.output.raw, 'string');
+      assert.ok(rUnk.body.output.raw.length < 21_000);
+      assert.match(rUnk.body.output.raw, /\[cut: /);
+    }
+
+    // 4. Page count is capped at 5 (matching fetch job MAX_URLS) with a note when extra pages are dropped.
+    const manyPages = await readWith(JSON.stringify({ pages: Array.from({ length: 20_000 }, () => ({})) }));
+    assert.equal(manyPages.body.output.pages.length, 5);
+    assert.match(manyPages.body.output.note, /first 5 of 20000 pages/);
+    assert.ok(manyPages.text.length < 5_000, `amplified 20k pages into ${manyPages.text.length} chars`);
+
+    // 5. Final serialized size guard bounds multi-field / JSON-escaped output as a whole (8 parts <= 16).
+    const nul = '\u0000'.repeat(4_000);
+    const escapedPages = await readWith(JSON.stringify({
+      pages: Array.from({ length: 5 }, () => ({ url: nul, error: nul, text: nul })),
+    }));
+    assert.ok(JSON.stringify(escapedPages.body.output, null, 2).length <= 160_000);
+    assert.match(escapedPages.body.output.note, /over 160000 characters/);
+    assert.equal(typeof escapedPages.body.output.raw, 'string');
+  } finally {
+    await d.close();
+  }
+});
