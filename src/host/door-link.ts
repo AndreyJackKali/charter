@@ -4,6 +4,8 @@
 export const DOOR_READ_EVERY_MS = 10 * 60_000;
 /** A registration the door did not accept is tried again after this long. */
 export const REGISTER_RETRY_MS = 60_000;
+/** Time limit on one GET /v1/door or POST /v1/hosts call, so an unresponsive door cannot hang boot or retries. */
+export const DOOR_LINK_TIMEOUT_MS = 20_000;
 
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 
@@ -11,19 +13,24 @@ const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
  * The door's payer address, from `GET {doorUrl}/v1/door` field `payer`: the only caller the host answers.
  * Read by `refresh` and every DOOR_READ_EVERY_MS once started; a failed or malformed read keeps the last one.
  */
-export function doorWatch(o: { doorUrl: string; fetch?: typeof fetch; log: (m: string) => void }): {
+export function doorWatch(o: { doorUrl: string; fetch?: typeof fetch; timeoutMs?: number; log: (m: string) => void }): {
   door: () => `0x${string}` | undefined;
   refresh: () => Promise<void>;
   start: () => void;
   stop: () => void;
 } {
   const f = o.fetch ?? fetch;
+  const timeoutMs = o.timeoutMs ?? DOOR_LINK_TIMEOUT_MS;
   let door: `0x${string}` | undefined;
   let timer: NodeJS.Timeout | undefined;
   const refresh = async (): Promise<void> => {
+    const signal = AbortSignal.timeout(timeoutMs);
     try {
-      const res = await f(`${o.doorUrl}/v1/door`, { headers: { accept: 'application/json' } });
-      const body = (await res.json().catch(() => null)) as { payer?: unknown } | null;
+      const res = await f(`${o.doorUrl}/v1/door`, { headers: { accept: 'application/json' }, signal });
+      const body = (await res.json().catch((e) => {
+        if (signal.aborted) throw signal.reason ?? e;
+        return null;
+      })) as { payer?: unknown } | null;
       if (!res.ok || typeof body?.payer !== 'string' || !ADDRESS.test(body.payer)) {
         o.log(`door ${o.doorUrl} gave no payer address (status ${res.status}); keeping ${door ?? 'none'}`);
         return;
@@ -54,11 +61,13 @@ export function hostRegistrar(o: {
   doorUrl: string;
   hostUrl: string;
   fetch?: typeof fetch;
+  timeoutMs?: number;
   log: (m: string) => void;
   /** Runs `fn` after `ms`; returns a cancel. Default setTimeout (unref'd). */
   schedule?: (fn: () => void, ms: number) => () => void;
 }): { register: () => Promise<boolean>; stop: () => void } {
   const f = o.fetch ?? fetch;
+  const timeoutMs = o.timeoutMs ?? DOOR_LINK_TIMEOUT_MS;
   const schedule =
     o.schedule ??
     ((fn: () => void, ms: number) => {
@@ -77,6 +86,7 @@ export function hostRegistrar(o: {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ url: o.hostUrl }),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       status = res.status;
       await res.body?.cancel().catch(() => undefined);
