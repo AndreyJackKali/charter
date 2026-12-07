@@ -19,6 +19,7 @@ export interface Mention {
  * the Developer Console.
  */
 export const X_PRICE_USD = { post: 0.015, postWithUrl: 0.2, readPost: 0.005 };
+export const MENTIONS_MAX_RESULTS = 100;
 
 export function costOf(kind: 'post' | 'read', opts: { hasUrl?: boolean; count?: number } = {}): number {
   if (kind === 'post') return opts.hasUrl ? X_PRICE_USD.postWithUrl : X_PRICE_USD.post;
@@ -120,7 +121,7 @@ export class XClient {
       'tweet.fields': 'conversation_id,created_at,author_id',
       expansions: 'author_id',
       'user.fields': 'username',
-      max_results: '100',
+      max_results: String(MENTIONS_MAX_RESULTS),
     };
     if (sinceId) q.since_id = sinceId;
     const r = (await this.call('GET', `/2/users/${encodeURIComponent(this.keys.userId)}/mentions`, q)) as MentionsBody;

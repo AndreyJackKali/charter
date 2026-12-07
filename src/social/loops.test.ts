@@ -385,6 +385,63 @@ test('a mentionTick at the spend cap reads nothing and alerts once', async () =>
   assert.equal(t.tg.sent.filter((m) => m.startsWith('spend cap reached')).length, 1);
 });
 
+test('mentionTick reserves the 100-mention read ceiling (0.50) before reading, while 1.50 spent lands at 2.00', async () => {
+  const fullPage = Array.from({ length: 100 }, (_, i) => mention(String(200 + i)));
+
+  // First read of the day (`mentionsInitialized` false) at $1.79 of $2 cap reads nothing either.
+  const firstRead = setup({});
+  firstRead.state.update((s) => void (s.spendUsdToday = 1.79));
+  firstRead.x.setMentions({ mentions: fullPage, newestId: '299' });
+  await mentionTick(firstRead.deps);
+  assert.deepEqual(firstRead.x.reads, []);
+  assert.equal(firstRead.state.get().mentionsInitialized, false);
+  assert.equal(firstRead.state.get().spendUsdToday, 1.79);
+
+  // $1.79 spent of $2 cap covers a $0.20 post, but a 100-mention read ($0.50) would land at $2.29 (live reads run in dryRun too).
+  const over = setup({});
+  over.deps.cfg = { ...over.deps.cfg, dryRun: true };
+  over.state.update((s) => {
+    s.mentionsInitialized = true;
+    s.mentionSinceId = '100';
+    s.spendUsdToday = 1.79;
+  });
+  over.x.setMentions({ mentions: fullPage, newestId: '299' });
+  await mentionTick(over.deps);
+  await mentionTick(over.deps);
+  assert.deepEqual(over.x.reads, []);
+  assert.equal(over.state.get().spendUsdToday, 1.79);
+  assert.equal(over.state.get().mentionSinceId, '100');
+  assert.equal(over.tg.sent.filter((m) => m.startsWith('spend cap reached')).length, 1);
+
+  // $1.50 spent of $2 cap fits a full 100-mention page ($0.50), landing at exact $2.00 and stopping before replies.
+  const exact = setup({});
+  exact.state.update((s) => {
+    s.mentionsInitialized = true;
+    s.mentionSinceId = '100';
+    s.spendUsdToday = 1.5;
+  });
+  exact.x.setMentions({ mentions: fullPage, newestId: '299' });
+  await mentionTick(exact.deps);
+  assert.deepEqual(exact.x.reads, ['100']);
+  assert.ok(Math.abs(exact.state.get().spendUsdToday - 2) < 1e-9);
+  assert.equal(exact.model.prompts.length, 0);
+  assert.equal(exact.x.posts.length, 0);
+  assert.equal(exact.state.get().mentionSinceId, '100');
+
+  // When fewer mentions return, the post-read reply loop still checks only WORST_POST_COST ($0.20) and answers.
+  const one = setup({});
+  one.state.update((s) => {
+    s.mentionsInitialized = true;
+    s.mentionSinceId = '100';
+    s.spendUsdToday = 1.5;
+  });
+  one.x.setMentions({ mentions: [mention('200')], newestId: '200' });
+  await mentionTick(one.deps);
+  assert.deepEqual(one.x.reads, ['100']);
+  assert.deepEqual(one.x.posts, [{ text: REPLY, replyTo: '200' }]);
+  assert.equal(one.state.get().mentionSinceId, '200');
+});
+
 // weeklyTick
 
 test('isoWeekKey follows ISO 8601', () => {
