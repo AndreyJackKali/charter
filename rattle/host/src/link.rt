@@ -21,6 +21,8 @@ const ASK_EVERY_MS: u64 = 5000;
 const SAID_EACH: u64 = 12;
 /// A registration that the door did not take is tried again after this long.
 const RETRY_MS: u64 = 60000;
+/// And after this long if it answered 429: it takes one a host in an hour, so a try each minute is refused up to 60 times.
+const LIMITED_RETRY_MS: u64 = 600000;
 /// How often the free places are compared with those that the door was told of.
 const FREE_EVERY_MS: u64 = 60000;
 
@@ -82,10 +84,11 @@ pub fn door_address(host: &Host, is_said: bool) {
     log(line.as_str());
 }
 
-/// Tells the door that this host is there. True only if it answered 202: it then reads the offer. The door takes one a host in an hour, so a 429 is an
-/// everyday answer.
+/// Tells the door that this host is there. None if it answered 202: it then reads the offer. Else how long to wait before the next try. The door takes
+/// one a host in an hour, so a 429 is an everyday answer.
 #[unconfined]
-pub fn register(host: &Host) -> bool {
+pub fn register(host: &Host) -> Option<u64> {
+    let mut wait = RETRY_MS;
     let mut members: Vec<(String, Json)> = Vec::new();
     add(&mut members, "url", Json::Str(host.c.host_url.clone()));
     let mut body: Vec<u8> = Vec::new();
@@ -93,16 +96,21 @@ pub fn register(host: &Host) -> bool {
     let mut line = "register with ".to_string();
     line.push_str(host.c.door_url.as_str());
     match ask(host, "POST", "/v1/hosts", body.as_slice()) {
-        Some((202, _)) => return true,
+        Some((202, _)) => return None,
         Some((status, _)) => {
             line.push_str(" answered ");
             line.push_str(status.to_string().as_str());
+            if status == 429 {
+                wait = LIMITED_RETRY_MS;
+            }
         }
         None => line.push_str(" gave no answer"),
     }
-    line.push_str("; trying again in 60 s");
+    line.push_str("; trying again in ");
+    line.push_str((wait / 1000).to_string().as_str());
+    line.push_str(" s");
     log(line.as_str());
-    false
+    Some(wait)
 }
 
 /// What the link does next, and when.
@@ -155,7 +163,10 @@ impl Link {
         }
         if let Some(at) = self.register_at {
             if now >= at {
-                self.register_at = if register(host) { None } else { Some(crate::now().unwrap_or(now).saturating_add(RETRY_MS)) };
+                self.register_at = match register(host) {
+                    None => None,
+                    Some(wait) => Some(crate::now().unwrap_or(now).saturating_add(wait)),
+                };
             }
         }
     }

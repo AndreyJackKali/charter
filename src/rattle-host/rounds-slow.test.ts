@@ -210,9 +210,9 @@ test('side by side', { skip, concurrency: true, timeout: 400_000 }, async (t) =>
       assert.equal((await w.tick(a, 1)).status, 409);
       assert.equal(w.charged(), 1);
     }),
-    t.test('registering is tried again after 60 seconds, whatever the door said, and when the free places change', async (t) => {
+    t.test('registering is tried again after 60 seconds, and when the free places change', async (t) => {
       const w = await World.make(t, LONG);
-      w.door.status = 429;
+      w.door.status = 503;
       await w.start('ours');
       await w.until('it registered', () => w.door.registered.length === 1);
       await sleep(50_000);
@@ -222,13 +222,22 @@ test('side by side', { skip, concurrency: true, timeout: 400_000 }, async (t) =>
       const [first, second] = w.door.registered as [{ at: number; url: unknown }, { at: number }];
       assert.ok(second.at - first.at >= 59_000 && second.at - first.at < 64_000, `${second.at - first.at} ms`);
       assert.equal(first.url, ORIGIN);
-      assert.match(w.errors, /register with https:\/\/door\.example answered 429; trying again in 60 s/);
+      assert.match(w.errors, /register with https:\/\/door\.example answered 503; trying again in 60 s/);
       const free = (await w.ask('GET', '/v1/offer')).json.home.free as number;
       await paidHome(w, 0);
       assert.equal((await w.ask('GET', '/v1/offer')).json.home.free, free - 1);
       await w.until('it registers again', () => w.door.registered.length === 3, 65_000);
       await sleep(5_000);
       assert.equal(w.door.registered.length, 3);
+    }),
+    t.test('a door that takes no more registrations for now is left alone for 10 minutes', async (t) => {
+      const w = await World.make(t, LONG);
+      w.door.status = 429;
+      await w.start('ours');
+      await w.until('it registered', () => w.door.registered.length === 1);
+      await sleep(70_000);
+      assert.equal(w.door.registered.length, 1);
+      assert.match(w.errors, /register with https:\/\/door\.example answered 429; trying again in 600 s/);
     }),
   ]);
 });

@@ -70,9 +70,13 @@ pub fn is_home_held(leases: &[Lease], home_id: &str, except: Option<&str>) -> bo
     false
 }
 
-/// The places that a new home can have, and no more than `disks_fit` if that is known.
-pub fn homes_free(leases: &[Lease], max_homes: u64, disks_fit: Option<u64>, now: u64) -> u64 {
-    let free = max_homes.saturating_sub(held(leases, now).homes);
+/// The places that a new home can have: no more than those left for any lease, which jobs take too, and no more than `disks_fit` if that
+/// is known.
+pub fn homes_free(leases: &[Lease], max_homes: u64, max: u64, disks_fit: Option<u64>, now: u64) -> u64 {
+    let held = held(leases, now);
+    let homes = max_homes.saturating_sub(held.homes);
+    let left = max.saturating_sub(held.leases);
+    let free = if left < homes { left } else { homes };
     match disks_fit {
         Some(fit) => if fit < free { fit } else { free },
         None => free,

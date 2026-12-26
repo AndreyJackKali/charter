@@ -168,7 +168,7 @@ async function main(argv: string[]): Promise<number> {
   await readDisks();
 
   const offerNow = (): Offer => {
-    const free = cfg.offer.home ? homesFree(store, cfg.maxHomes, disksFit) : undefined;
+    const free = cfg.offer.home ? homesFree(store, cfg.maxHomes, cfg.maxLeases, disksFit) : undefined;
     const base = { ...cfg.offer, expiresAt: now() + OFFER_LIFETIME_MS };
     return cfg.offer.home && free !== undefined ? { ...base, home: { ...cfg.offer.home, free } } : base;
   };
@@ -204,12 +204,12 @@ async function main(argv: string[]): Promise<number> {
   startClaims(claims, { log: (m) => console.log(m), idleMs: () => idleMsFor([cfg.offer.intervalSeconds]), refundIdleMs: () => REFUND_IDLE_HOST_MS, collectAtLeastMs: COLLECT_AT_LEAST_MS });
 
   const registrar = hostRegistrar({ doorUrl: cfg.doorUrl, hostUrl: cfg.hostUrl, log });
-  let lastFree = cfg.offer.home ? homesFree(store, cfg.maxHomes, disksFit) : undefined;
+  let lastFree = cfg.offer.home ? homesFree(store, cfg.maxHomes, cfg.maxLeases, disksFit) : undefined;
   // Free home slots change when a home opens or closes, or a kept disk is removed: the door is told at once, not at its next refresh.
   const registerIfFreeChanged = async () => {
     if (!cfg.offer.home) return;
     await readDisks();
-    const free = homesFree(store, cfg.maxHomes, disksFit);
+    const free = homesFree(store, cfg.maxHomes, cfg.maxLeases, disksFit);
     if (free === lastFree) return;
     lastFree = free;
     await registrar.register();
