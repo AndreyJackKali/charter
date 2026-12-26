@@ -61,6 +61,29 @@ test('hostRegistrar POSTs {url} to /v1/hosts and retries every minute until a 20
   r.stop();
 });
 
+test('hostRegistrar waits 10 minutes after a 429, and a change still registers at once', async () => {
+  const statuses = [429, 429, 202];
+  const timers: Array<{ ms: number; cancelled: boolean }> = [];
+  const logs: string[] = [];
+  const r = hostRegistrar({
+    doorUrl: DOOR_URL,
+    hostUrl: 'https://host.example',
+    log: (m) => void logs.push(m),
+    fetch: (async () => new Response('{}', { status: statuses.shift()! })) as unknown as typeof fetch,
+    schedule: (_fn, ms) => {
+      const t = { ms, cancelled: false };
+      timers.push(t);
+      return () => void (t.cancelled = true);
+    },
+  });
+  assert.equal(await r.register(), false);
+  assert.match(logs[0]!, /answered 429; trying again in 600 s/);
+  assert.equal(await r.register(), false);
+  assert.equal(await r.register(), true);
+  assert.deepEqual(timers, [{ ms: 600_000, cancelled: true }, { ms: 600_000, cancelled: true }]);
+  r.stop();
+});
+
 test('doorWatch and hostRegistrar attach a default AbortSignal to outbound fetches', async () => {
   const signals: Array<AbortSignal | null | undefined> = [];
   const wDefault = doorWatch({

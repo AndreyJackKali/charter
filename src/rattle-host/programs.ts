@@ -80,7 +80,7 @@ export async function startHosts(t: TestContext, env: Record<string, string> = {
     origin: () => new URL(cfg.hostUrl).origin,
     tickGate: never('a payment'),
     // As src/host/main.ts does it, on a disk with room for all.
-    offerJson: () => JSON.parse(offerToJson({ ...cfg.offer, expiresAt: Date.now() + OFFER_LIFETIME_MS, ...(cfg.offer.home ? { home: { ...cfg.offer.home, free: homesFree(store, cfg.maxHomes) } } : {}) })) as unknown,
+    offerJson: () => JSON.parse(offerToJson({ ...cfg.offer, expiresAt: Date.now() + OFFER_LIFETIME_MS, ...(cfg.offer.home ? { home: { ...cfg.offer.home, free: homesFree(store, cfg.maxHomes, cfg.maxLeases) } } : {}) })) as unknown,
   });
   const server = app.listen(cfg.port, '127.0.0.1');
   await once(server, 'listening');

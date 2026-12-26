@@ -203,12 +203,12 @@ fn place(items: &[Json]) -> Result<Json, String> {
             let leases = read_all::<Lease>(leases)?;
             reason(slots::refusal(leases.as_slice(), &read_lease(new.clone())?, count(now)?, count(max)?, count(max_homes)?))
         }
-        ("homesFree", [leases, max_homes, fit, now]) => {
+        ("homesFree", [leases, max_homes, max, fit, now]) => {
             let fit = match fit {
                 Json::Null => None,
                 _ => Some(count(fit)?),
             };
-            number(slots::homes_free(read_all::<Lease>(leases)?.as_slice(), count(max_homes)?, fit, count(now)?))
+            number(slots::homes_free(read_all::<Lease>(leases)?.as_slice(), count(max_homes)?, count(max)?, fit, count(now)?))
         }
         ("isHomeHeld", [leases, Json::Str(home_id), except]) => {
             let except = match except {

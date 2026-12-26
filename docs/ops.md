@@ -661,7 +661,7 @@ host"; every variable is in `docs/env.md`. In short:
 
 What happens next, and where to look:
 
-- **Register.** The host posts its URL to the door (`POST /v1/hosts`) at boot, every minute until accepted,
+- **Register.** The host posts its URL to the door (`POST /v1/hosts`) at boot, every minute until accepted (10 minutes after a 429),
   and when its free home slots change. The door fetches `GET <url>/v1/offer` (refusing a URL that resolves
   to a loopback, private or the door's own address) and answers `202 { "state": "probing" }`. The host logs only
   a refusal (`register with <door> answered <status>`, then a retry; `400 bad_url` or `bad_offer` names the

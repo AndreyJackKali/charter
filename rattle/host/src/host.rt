@@ -160,7 +160,7 @@ impl Host {
     pub fn free_homes(&self, now: u64) -> Option<u64> {
         let it = self.c.home.as_ref()?;
         let fit = *self.fit.lock();
-        Some(self.records.with(|r| homes_free(r.leases(), it.places, fit, now)))
+        Some(self.records.with(|r| homes_free(r.leases(), it.places, self.c.max_leases, fit, now)))
     }
 
     /// Looks at how many new disks fit. If that can't be told, the last number stays, as in TypeScript. While the folder of the homes is not there and

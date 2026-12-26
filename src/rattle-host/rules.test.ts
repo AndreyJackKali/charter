@@ -236,7 +236,7 @@ test('300,000 random leases through each rule match TypeScript: 80,000 on the ru
           const store = new LeaseStore();
           leases.forEach((l) => store.put(l));
           const fit = random(2) ? random(6) : null;
-          return { name, args: [leases, maxHomes, fit, now], want: homesFree(store, maxHomes, fit ?? undefined, now) };
+          return { name, args: [leases, maxHomes, max, fit, now], want: homesFree(store, maxHomes, max, fit ?? undefined, now) };
         }
         case 'close': {
           // A lease of the last two may be of the same home, and live.

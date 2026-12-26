@@ -785,12 +785,22 @@ test('homesFree counts only live home leases', () => {
   store.put(homeLease({ id: 'h1' }));
   store.put(homeLease({ id: 'h2', state: 'closed', closedReason: 'host_restart' }));
   store.put(lease({ id: 'j1', job: { image: 'python:3.12', args: {} } }));
-  assert.equal(homesFree(store, 2), 1);
-  assert.equal(homesFree(store, 1), 0);
-  assert.equal(homesFree(store, 0), 0);
-  assert.equal(homesFree(store, 4, 1), 1, 'no more than the disks that fit');
-  assert.equal(homesFree(store, 4, 0), 0);
-  assert.equal(homesFree(store, 2, 9), 1, 'and no more than the slots');
+  assert.equal(homesFree(store, 2, 9), 1);
+  assert.equal(homesFree(store, 1, 9), 0);
+  assert.equal(homesFree(store, 0, 9), 0);
+  assert.equal(homesFree(store, 4, 9, 1), 1, 'no more than the disks that fit');
+  assert.equal(homesFree(store, 4, 9, 0), 0);
+  assert.equal(homesFree(store, 2, 9, 9), 1, 'and no more than the slots');
+});
+
+test('homesFree counts no home that a job has taken the lease slot of', () => {
+  const store = new LeaseStore();
+  for (const id of ['h1', 'h2', 'h3', 'h4', 'h5']) store.put(homeLease({ id }));
+  assert.equal(homesFree(store, 6, 6), 1);
+  store.put(lease({ id: 'j1', job: { image: 'python:3.12', args: {} } }));
+  assert.equal(homesFree(store, 6, 6), 0, 'five homes and a job fill six lease slots');
+  assert.equal(homesFree(store, 6, 5), 0, 'never below 0');
+  assert.equal(homesFree(store, 6, 7), 1);
 });
 
 test('windowTick stores no https address for a home lease opened with WEB=0', async () => {

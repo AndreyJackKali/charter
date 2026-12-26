@@ -257,9 +257,9 @@ test('a wake on a full host waits at the sleep rate, ahead of new renters, and t
   try {
     const a = h.home(1, 3);
     await h.sleep(a, { wakeAt: T0 + HOUR });
-    assert.equal(homesFree(h.store, 1, Infinity, h.clock.t), 0, 'the slot is held until the box is gone');
+    assert.equal(homesFree(h.store, 1, Infinity, Infinity, h.clock.t), 0, 'the slot is held until the box is gone');
     await h.pass();
-    assert.equal(homesFree(h.store, 1, Infinity, h.clock.t), 1, 'a sleeping home holds no slot');
+    assert.equal(homesFree(h.store, 1, Infinity, Infinity, h.clock.t), 1, 'a sleeping home holds no slot');
     const b = h.home(2, 2);
     h.clock.t = T0 + HOUR;
     await h.pass(2);
@@ -269,7 +269,7 @@ test('a wake on a full host waits at the sleep rate, ahead of new renters, and t
     h.boxes.delete(b);
     const open = await h.call('POST', '/v1/leases', { job: homeJob(keysOf(3)) });
     assert.equal(open.body.closedReason, 'busy', 'the waiting home goes first');
-    assert.equal(homesFree(h.store, 1, Infinity, h.clock.t), 0);
+    assert.equal(homesFree(h.store, 1, Infinity, Infinity, h.clock.t), 0);
     await h.pass();
     assert.equal(h.boxes.get(a), 'up');
   } finally {
@@ -352,7 +352,7 @@ test('docker trouble while falling asleep: the slot stays held and the stop is t
     h.clock.t += MIN;
     await h.pass();
     assert.equal(h.get(id).sleep!.phase, 'stopping');
-    assert.equal(homesFree(h.store, 1, Infinity, h.clock.t), 0);
+    assert.equal(homesFree(h.store, 1, Infinity, Infinity, h.clock.t), 0);
     h.loop().runner.stop = stop;
     h.loop().runner.alive = alive;
     h.clock.t += MIN;
