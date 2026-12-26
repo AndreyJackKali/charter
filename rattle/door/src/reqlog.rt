@@ -1,0 +1,643 @@
+//! The request log: a line of JSON for each request that was answered, with the fields of `RequestEntry` in src/door/reqlog.ts and by the same rules. So it never has the address
+//! of a client, a query, a body, or an id, which is a segment of 32 or more hex digits in a path. In place of the address it has `v`, a code that is made of it with a
+//! secret. The secret is only in memory, and is another each day.
+//!
+//! Nobody waits for the disk: one thread writes, and what waits for it is bounded in lines and in bytes. **A line for which there is no room is dropped**, and so is
+//! one that can't be written. How many is written to the standard error. No contract speaks of any of this: src/rattle-door/reqlog.test.ts compares the lines.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind, Read, Write};
+use std::mem;
+use std::net::Ipv6Addr;
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
+use std::sync::{Condvar, Mutex};
+use std::time::SystemTime;
+
+use crate::base::framed::{ERRORS, write_all};
+use crate::base::hmac::hmac_sha256;
+use crate::base::http::head::{Request, is_called};
+use crate::base::http::wide::Values;
+use crate::base::json::{self, Json};
+use crate::base::sha256::hex;
+use crate::dates;
+use crate::pages::decode;
+
+/// The name of the file in its folder. The old one has `.1` after it.
+const NAME: &str = "/requests-pages.jsonl";
+
+/// Characters of a path and of a user agent, as in src/door/reqlog.ts.
+const MOST_PATH: usize = 200;
+const MOST_AGENT: usize = 200;
+/// Hex digits of `v`, as there.
+const VISITOR_HEX: usize = 10;
+/// The longest method that Node knows has 11. Here any token is one.
+const MOST_METHOD: usize = 20;
+/// No name of a host in the DNS has more.
+const MOST_HOST: usize = 255;
+
+/// The headers that a line is made of.
+const AGENT: &str = "user-agent";
+const REFERER: &str = "referer";
+/// What Express looks at before the other.
+const REFERRER: &str = "referrer";
+const ADDRESSES: &str = "x-forwarded-for";
+const PAID: [&str; 2] = ["payment-signature", "x-payment"];
+
+/// Between two times that it says how many lines were dropped.
+const SAID_MS: u64 = 60000;
+
+/// What the log may take. main.rt has the numbers.
+#[derive(Clone, Copy)]
+pub struct Room {
+    /// Lines and bytes that wait to be written. As many again may be on their way.
+    pub lines: usize,
+    pub bytes: usize,
+    /// Bytes in the file, before it becomes the old one.
+    pub file: usize,
+    /// How long one secret is used.
+    pub day_ms: u64,
+}
+
+#[derive(Drop)]
+pub struct Log {
+    path: String,
+    room: Room,
+    waiting: Mutex<Waiting>,
+    /// Something waits.
+    came: Condvar,
+    /// The secret, and the day that it is for.
+    secret: Mutex<Option<(u64, [u8; 32])>>,
+}
+
+#[derive(Drop)]
+struct Waiting {
+    /// It has all its room from the start, and never grows. **Else each thread would grow it with memory of its own heap, which stays taken there after another freed it**: at 1,000 requests
+    /// a connection held a megabyte more.
+    text: Vec<u8>,
+    lines: usize,
+    /// How many were dropped since that was last said.
+    dropped: u64,
+}
+
+/// Milliseconds since 1970. None if Linux does not say.
+#[unconfined]
+pub fn now() -> Option<u64> {
+    let Ok(since) = SystemTime::UNIX_EPOCH.try_elapsed() else { return None; };
+    u64::try_from(since.as_millis()).ok()
+}
+
+// ---- One line
+
+/// What the log needs of a request, so that the rest need not be kept while the answer is sent. The path has no query. A value is as Node has it: each byte is one character,
+/// and of a header that comes twice it is the first, or both with a comma between, as Node does with that one.
+pub fn part_of(request: &Request, values: &Values) -> Request {
+    let mut headers: Vec<(String, String)> = Vec::new();
+    for (name, is_joined) in [(AGENT, false), (REFERER, false), (REFERRER, true), (ADDRESSES, true)] {
+        if let Some(value) = value(request, values, name, is_joined) {
+            headers.push((name.to_string(), value));
+        }
+    }
+    for name in PAID {
+        if has(request, name) {
+            headers.push((name.to_string(), String::new()));
+        }
+    }
+    Request { method: request.method.clone(), target: path_of(request).to_string(), headers, is_old: request.is_old }
+}
+
+/// The line for a request, of which `part_of` is enough, as `RequestEntry` has it. The two times are in milliseconds since 1970: when its head was there, and when its answer was sent.
+pub fn entry(request: &Request, status: u16, started: u64, ended: u64, visitor: Option<&str>) -> Json {
+    let mut members: Vec<(String, Json)> = Vec::new();
+    add(&mut members, "t", text(dates::write_iso(ended).as_str()));
+    add(&mut members, "m", text(cut(request.method.as_str(), MOST_METHOD)));
+    add(&mut members, "p", text(cut(redacted(path_of(request)).as_str(), MOST_PATH)));
+    add(&mut members, "s", Json::Int(status as i64));
+    add(&mut members, "ms", Json::Int((ended.saturating_sub(started) % 9007199254740992) as i64));
+    if let Some(agent) = given(request, AGENT) {
+        add(&mut members, "ua", text(cut(agent, MOST_AGENT)));
+    }
+    let referrer = match given(request, REFERRER) {
+        Some(it) => Some(it),
+        None => given(request, REFERER),
+    };
+    if let Some(host) = referrer.and_then(|it| host_of(it)) {
+        add(&mut members, "ref", Json::Str(host));
+    }
+    if let Some(code) = visitor {
+        add(&mut members, "v", text(code));
+    }
+    add(&mut members, "paid", Json::Bool(has(request, PAID[0]) || has(request, PAID[1])));
+    Json::Obj(members)
+}
+
+/// The address that the proxy in front saw, which it puts last, if there is one. Whoever is before it may have written the others.
+pub fn address_of(request: &Request) -> Option<&str> {
+    for one in given(request, ADDRESSES)?.rsplit(',') {
+        let one = one.trim_matches(' ');
+        if one.len() > 0 {
+            return Some(one);
+        }
+    }
+    None
+}
+
+fn add(members: &mut Vec<(String, Json)>, name: &str, value: Json) {
+    members.push((name.to_string(), value));
+}
+
+fn text(it: &str) -> Json {
+    Json::Str(it.to_string())
+}
+
+/// The first `most` characters.
+fn cut(it: &str, most: usize) -> &str {
+    match it.char_indices().nth(most) {
+        Some((at, _)) => match it.split_at_checked(at) {
+            Some((first, _)) => first,
+            None => it,
+        },
+        None => it,
+    }
+}
+
+fn path_of(request: &Request) -> &str {
+    match request.target.as_str().split_once('?') {
+        Some((path, _)) => path,
+        None => request.target.as_str(),
+    }
+}
+
+/// With `:id` for each segment that is an id, also when it is one only once it is decoded, since Express decodes it before a route reads it.
+fn redacted(path: &str) -> String {
+    let mut out = String::new();
+    let mut is_first = true;
+    for segment in path.split('/') {
+        if !is_first {
+            out.push('/');
+        }
+        is_first = false;
+        let is_one = match decode(segment) {
+            Some(decoded) => is_id(decoded.as_str()),
+            None => is_id(segment),
+        };
+        out.push_str(if is_one { ":id" } else { segment });
+    }
+    out
+}
+
+fn is_id(segment: &str) -> bool {
+    for &byte in segment.as_bytes() {
+        if !byte.is_ascii_digit() && !matches!(byte, b'a'..=b'f') {
+            return false;
+        }
+    }
+    segment.len() >= 32
+}
+
+// ---- Headers
+
+fn has(request: &Request, name: &str) -> bool {
+    for (one, _) in &request.headers {
+        if is_called(one.as_bytes(), name.as_bytes()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The value of a header that comes once. None if it is empty.
+fn given<'a>(request: &'a Request, name: &str) -> Option<&'a str> {
+    for (one, value) in &request.headers {
+        if is_called(one.as_bytes(), name.as_bytes()) {
+            return if value.len() > 0 { Some(value.as_str()) } else { None };
+        }
+    }
+    None
+}
+
+fn value(request: &Request, values: &Values, name: &str, is_joined: bool) -> Option<String> {
+    let mut found: Option<String> = None;
+    let mut place: usize = 0;
+    for (one, narrow) in &request.headers {
+        if is_called(one.as_bytes(), name.as_bytes()) {
+            let mut all = match found {
+                Some(before) => {
+                    let mut before = before;
+                    before.push_str(", ");
+                    before
+                }
+                None => String::new(),
+            };
+            // Empty if the value is all ASCII.
+            let wide = values.at(place);
+            if wide.len() > 0 {
+                for &byte in wide {
+                    all.push(byte as char);
+                }
+            } else {
+                all.push_str(narrow.as_str());
+            }
+            if !is_joined {
+                return Some(all);
+            }
+            found = Some(all);
+        }
+        place = place.saturating_add(1);
+    }
+    found
+}
+
+// ---- The host of a referrer
+
+/// `new URL(text).host`, or None where that is empty or refuses the text. What is refused here though `URL` takes it is in rattle/README.md, "The request log".
+fn host_of(referrer: &str) -> Option<String> {
+    let mut whole = String::new();
+    for c in referrer.trim_matches(|c: char| c <= ' ').chars() {
+        // `URL` passes over it.
+        if c != '\t' {
+            whole.push(c);
+        }
+    }
+    let (scheme, rest) = whole.as_str().split_once(':')?;
+    if !is_scheme(scheme) {
+        return None;
+    }
+    let scheme = scheme.to_ascii_lowercase();
+    // The port that is not written.
+    let usual: Option<u16> = match scheme.as_str() {
+        "http" | "ws" => Some(80),
+        "https" | "wss" => Some(443),
+        "ftp" => Some(21),
+        "file" => return None,
+        _ => None,
+    };
+    let is_special = usual.is_some();
+    let rest = if is_special { rest.trim_start_matches(|c: char| c == '/' || c == '\\') } else { rest.strip_prefix("//")? };
+    let rest = authority(rest, is_special);
+    let rest = match rest.rsplit_once('@') {
+        Some((_, after)) => after,
+        None => rest,
+    };
+    // A colon in brackets belongs to the address.
+    let (name, port) = match rest.strip_prefix("[") {
+        Some(inside) => {
+            let (address, after) = inside.split_once(']')?;
+            let written = address.parse::<Ipv6Addr>().ok()?.to_string();
+            if written.as_str().contains('.') {
+                return None;
+            }
+            let mut name = "[".to_string();
+            name.push_str(written.as_str());
+            name.push(']');
+            let port = if after.len() == 0 { None } else { Some(after.strip_prefix(":")?) };
+            (name, port)
+        }
+        None => {
+            let (name, port) = match rest.split_once(':') {
+                Some((name, port)) => (name, Some(port)),
+                None => (rest, None),
+            };
+            (if is_special { special_name(name)? } else { opaque_name(name)? }, port)
+        }
+    };
+    if name.len() == 0 || name.len() > MOST_HOST {
+        return None;
+    }
+    let mut out = name;
+    if let Some(port) = port_of(port.unwrap_or(""))? {
+        if usual != Some(port) {
+            out.push(':');
+            out.push_str(port.to_string().as_str());
+        }
+    }
+    Some(out)
+}
+
+/// The part of an address with the host in it.
+fn authority(text: &str, is_special: bool) -> &str {
+    for (at, c) in text.char_indices() {
+        if matches!(c, '/' | '?' | '#') || (is_special && c == '\\') {
+            return match text.split_at_checked(at) {
+                Some((first, _)) => first,
+                None => text,
+            };
+        }
+    }
+    text
+}
+
+fn is_scheme(text: &str) -> bool {
+    let Some((first, rest)) = text.as_bytes().split_first() else { return false; };
+    for byte in rest {
+        if !byte.is_ascii_alphanumeric() && !matches!(*byte, b'+' | b'-' | b'.') {
+            return false;
+        }
+    }
+    first.is_ascii_alphabetic()
+}
+
+/// None if it is no port, and nothing if none is said.
+fn port_of(text: &str) -> Option<Option<u16>> {
+    if text.len() == 0 {
+        return Some(None);
+    }
+    let mut n: u32 = 0;
+    for &byte in text.as_bytes() {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        n = n.saturating_mul(10).saturating_add((byte - b'0') as u32);
+    }
+    Some(Some(u16::try_from(n).ok()?))
+}
+
+/// The host of http and the like: decoded, and in lower case. One that ends in a number is an address, and has to be written as four plain ones.
+fn special_name(text: &str) -> Option<String> {
+    let name = decode(text)?.to_ascii_lowercase();
+    for &byte in name.as_bytes() {
+        if byte == b'%' || byte >= 0x7f || is_forbidden(byte) {
+            return None;
+        }
+    }
+    let bare = match name.as_str().strip_suffix(".") {
+        Some(it) => it,
+        None => name.as_str(),
+    };
+    let last = match bare.rsplit_once('.') {
+        Some((_, last)) => last,
+        None => bare,
+    };
+    if !is_number(last) {
+        return Some(name);
+    }
+    let address = bare.parse::<std::net::Ipv4Addr>().ok()?.to_string();
+    if address.as_str() == bare { Some(address) } else { None }
+}
+
+/// Whether `URL` takes the last part of a name for a number: digits, or `0x` and hex digits, or none.
+fn is_number(part: &str) -> bool {
+    let (digits, is_hex) = match part.strip_prefix("0x") {
+        Some(rest) => (rest, true),
+        None => (part, false),
+    };
+    for byte in digits.as_bytes() {
+        if !(byte.is_ascii_digit() || (is_hex && byte.is_ascii_hexdigit())) {
+            return false;
+        }
+    }
+    part.len() > 0
+}
+
+/// The host of any other scheme, which stays as it is.
+fn opaque_name(text: &str) -> Option<String> {
+    for &byte in text.as_bytes() {
+        if byte >= 0x7f || is_forbidden(byte) {
+            return None;
+        }
+    }
+    Some(text.to_string())
+}
+
+/// What can be in no host. Controls are in no header, but may come out of an escape.
+fn is_forbidden(byte: u8) -> bool {
+    byte <= b' ' || matches!(byte, b'#' | b'/' | b':' | b'<' | b'>' | b'?' | b'@' | b'[' | b'\\' | b']' | b'^' | b'|')
+}
+
+// ---- The log
+
+impl Log {
+    /// It opens nothing yet.
+    pub fn new(folder: &str, room: Room) -> Log {
+        let mut path = folder.to_string();
+        path.push_str(NAME);
+        let waiting = Waiting { text: with_room(room.bytes), lines: 0, dropped: 0 };
+        Log { path, room, waiting: Mutex::new(waiting), came: Condvar::new(), secret: Mutex::new(None) }
+    }
+
+    /// The code of an address for this day. None if there is no secret.
+    #[unconfined]
+    pub fn visitor(&self, address: &str, now: u64) -> Option<String> {
+        let day = now.checked_div(self.room.day_ms)?;
+        let mut kept = self.secret.lock();
+        let secret = match *kept {
+            Some((of, secret)) if of == day => secret,
+            _ => {
+                // That of the day before is gone also when there is no new one.
+                *kept = None;
+                let new = new_secret()?;
+                *kept = Some((day, new));
+                new
+            }
+        };
+        drop(kept);
+        let code = hex(&hmac_sha256(&secret, address.as_bytes()));
+        Some(cut(code.as_str(), VISITOR_HEX).to_string())
+    }
+
+    /// Has a line written, or drops it. It does not wait for the disk.
+    #[unconfined]
+    pub fn add(&self, entry: &Json) {
+        let mut line: Vec<u8> = Vec::new();
+        json::write(entry, &mut line);
+        line.push(b'\n');
+        let mut waiting = self.waiting.lock();
+        if waiting.lines >= self.room.lines || waiting.text.len().saturating_add(line.len()) > waiting.text.capacity() {
+            waiting.dropped = waiting.dropped.saturating_add(1);
+            return;
+        }
+        waiting.text.extend_from_slice(line.as_slice());
+        waiting.lines = waiting.lines.saturating_add(1);
+        drop(waiting);
+        self.came.notify_one();
+    }
+
+    /// Writes what comes, without an end. For one thread.
+    #[unconfined]
+    pub fn write_all(&self) {
+        let mut said_at: Option<u64> = None;
+        // It takes the place of what is taken to be written.
+        let mut text = with_room(self.room.bytes);
+        loop {
+            let mut waiting = self.waiting.lock();
+            if waiting.lines == 0 {
+                // It is looked at anew, since a wait may also end for nothing.
+                drop(self.came.wait(waiting));
+                continue;
+            }
+            mem::swap(&mut waiting.text, &mut text);
+            waiting.lines = 0;
+            drop(waiting);
+            let lost = self.write(text.as_slice());
+            text.clear();
+
+            let mut waiting = self.waiting.lock();
+            waiting.dropped = waiting.dropped.saturating_add(lost);
+            let dropped = waiting.dropped;
+            let at = now().unwrap_or(0);
+            let is_time = match said_at {
+                Some(before) => at < before || at - before >= SAID_MS,
+                None => true,
+            };
+            if dropped == 0 || !is_time {
+                continue;
+            }
+            waiting.dropped = 0;
+            drop(waiting);
+            said_at = Some(at);
+            let mut line = "charter-door pages: ".to_string();
+            line.push_str(dropped.to_string().as_str());
+            line.push_str(" lines of the request log were dropped\n");
+            let _ = write_all(ERRORS, line.as_bytes());
+        }
+    }
+
+    /// Writes whole lines, and gives how many could not be.
+    #[unconfined]
+    fn write(&self, text: &[u8]) -> u64 {
+        let mut rest = text;
+        while rest.len() > 0 {
+            match self.write_some(rest) {
+                Ok(count) if count > 0 => match rest.split_at_checked(count) {
+                    Some((_, after)) => rest = after,
+                    None => return 0,
+                },
+                _ => return lines_in(rest),
+            }
+        }
+        0
+    }
+
+    /// The length of the file, once it ends in a whole line or has nothing. A line may be there in part if the program or the machine was stopped while it was written, and the next would
+    /// go on in it. No more than the last bytes are read, as many as are ever written at once. If they have no line feed the file is not cut, but gets one.
+    #[unconfined]
+    fn mended(&self, file: &File) -> io::Result<u64> {
+        let size = file.metadata()?.len();
+        if size == 0 {
+            return Ok(0);
+        }
+        // `file` is only for adding to its end.
+        let old = File::open(self.path.as_str())?;
+        let mut one = [0; 1];
+        old.read_exact_at(&mut one, size.saturating_sub(1))?;
+        if one == [b'\n'] {
+            return Ok(size);
+        }
+        let mut end = size;
+        while end > 0 && size.saturating_sub(end) < self.room.bytes as u64 {
+            let mut some = [0; LOOK];
+            let start = end.saturating_sub(LOOK as u64);
+            let count = usize::try_from(end.saturating_sub(start)).unwrap_or(0);
+            let Some((part, _)) = some.split_at_mut_checked(count) else { break; };
+            old.read_exact_at(part, start)?;
+            let torn = after_last_line(part);
+            if torn < count {
+                let whole = end.saturating_sub(torn as u64);
+                file.set_len(whole)?;
+                return Ok(whole);
+            }
+            end = start;
+        }
+        if end == 0 {
+            file.set_len(0)?;
+            return Ok(0);
+        }
+        let mut file = file;
+        if file.write(b"\n")? == 0 {
+            return Err(io::Error::from(ErrorKind::WriteZero));
+        }
+        Ok(size.saturating_add(1))
+    }
+
+    /// Writes as many lines as the file has room for, or, if it has none for the first, into a new one. It gives how many bytes they have.
+    #[unconfined]
+    fn write_some(&self, text: &[u8]) -> io::Result<usize> {
+        let path = self.path.as_str();
+        let mut file = open(path)?;
+        let mut size = self.mended(&file)?;
+        let first = up_to_line(text, 0);
+        if size > 0 && size.saturating_add(first.len() as u64) > self.room.file as u64 {
+            let mut old = path.to_string();
+            old.push_str(".1");
+            fs::rename(path, old.as_str())?;
+            file = open(path)?;
+            size = 0;
+        }
+        let left = self.room.file.saturating_sub(usize::try_from(size).unwrap_or(usize::MAX));
+        let some = if text.len() <= left { text } else { up_to_line(text, left) };
+        let written = file.write(some)?;
+        if written < some.len() {
+            // As on a disk that is full now: no part of a line stays.
+            let whole = match some.split_at_checked(written) {
+                Some((it, _)) => written.saturating_sub(after_last_line(it)),
+                None => written,
+            };
+            file.set_len(size.saturating_add(whole as u64))?;
+            return Ok(whole);
+        }
+        Ok(written)
+    }
+}
+
+/// What is read at once of the end of a file.
+const LOOK: usize = 8192;
+
+/// An empty text with room for so many bytes, or for none if there is no memory, and then every line is dropped.
+fn with_room(bytes: usize) -> Vec<u8> {
+    let mut text: Vec<u8> = Vec::new();
+    let _ = text.try_reserve_exact(bytes);
+    text
+}
+
+/// The whole lines of the text in its first `most` bytes, or the first line if it is longer.
+fn up_to_line(text: &[u8], most: usize) -> &[u8] {
+    let mut end: usize = 0;
+    let mut at: usize = 0;
+    for &byte in text {
+        at = at.saturating_add(1);
+        if byte == b'\n' {
+            if at > most && end > 0 {
+                break;
+            }
+            end = at;
+            if at > most {
+                break;
+            }
+        }
+    }
+    match text.split_at_checked(end) {
+        Some((some, _)) => some,
+        None => text,
+    }
+}
+
+/// How many bytes follow the last line feed.
+fn after_last_line(text: &[u8]) -> usize {
+    let mut count: usize = 0;
+    for &byte in text {
+        count = if byte == b'\n' { 0 } else { count.saturating_add(1) };
+    }
+    count
+}
+
+fn lines_in(text: &[u8]) -> u64 {
+    let mut count: u64 = 0;
+    for &byte in text {
+        if byte == b'\n' {
+            count = count.saturating_add(1);
+        }
+    }
+    count
+}
+
+#[unconfined]
+fn open(path: &str) -> io::Result<File> {
+    OpenOptions::new().append(true).create(true).mode(0o600).open(path)
+}
+
+#[unconfined]
+fn new_secret() -> Option<[u8; 32]> {
+    let mut bytes = [0; 32];
+    let mut file = File::open("/dev/urandom").ok()?;
+    file.read_exact(&mut bytes).ok()?;
+    Some(bytes)
+}

@@ -1,0 +1,28 @@
+//! HMAC-SHA256 (RFC 2104): a digest that only who has the key can make. No contract says that it is right: src/rattle-base/message.test.ts compares it with
+//! node:crypto.
+
+use super::sha256::sha256;
+
+/// The digest of the message under the key, which may have any length. It copies the message, so whoever calls it has to have a limit for that.
+pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    let digest = sha256(key);
+    // A key that is longer than a block of SHA-256 stands for its digest.
+    let key = if key.len() > 64 { digest.as_slice() } else { key };
+    let mut inner = padded(key, 0x36);
+    inner.extend_from_slice(message);
+    let mut outer = padded(key, 0x5c);
+    outer.extend_from_slice(&sha256(inner.as_slice()));
+    sha256(outer.as_slice())
+}
+
+/// The key with zeros after it up to 64 bytes, and each byte changed by `with`.
+fn padded(key: &[u8], with: u8) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    for &byte in key {
+        out.push(byte ^ with);
+    }
+    while out.len() < 64 {
+        out.push(with);
+    }
+    out
+}

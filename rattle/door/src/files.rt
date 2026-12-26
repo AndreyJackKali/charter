@@ -1,0 +1,243 @@
+//! The files of the built website, read once at start. After that no request reaches the disk: its path only chooses from the names here.
+//!
+//! No contract speaks of any of this.
+
+use std::fs::{self, File as Open};
+use std::io::{self, ErrorKind, Read};
+use std::time::SystemTime;
+
+use crate::dates;
+use crate::sha1::{push_hex, tag};
+
+/// The most files, and as many folders again; the most bytes in one file; and the most in all.
+const MOST_FILES: usize = 2000;
+pub const LONGEST: usize = 16777216;
+const MOST_BYTES: usize = 67108864;
+
+/// What the door serves by name, from a file of the website, with the headers of Express: the address, the file, and its type.
+const BY_NAME: [(&str, &str, &str); 4] = [
+    ("/.well-known/x402list.txt", "well-known/x402list.txt", "text/plain; charset=utf-8"),
+    ("/.well-known/sealkeeper-claim.txt", "well-known/sealkeeper-claim.txt", "text/plain; charset=utf-8"),
+    ("/.well-known/agent-registration.json", "well-known/agent-registration.json", "application/json; charset=utf-8"),
+    (CHECKS, CHECKS_FILE, "application/json; charset=utf-8"),
+];
+
+/// The rows behind the page /rattle, by name and as a file, and the page.
+pub const CHECKS: &str = "/v1/rattle-checks";
+pub const CHECKS_FILE: &str = "rattle-checks.json";
+pub const RATTLE_FILE: &str = "rattle.html";
+
+#[derive(Drop)]
+pub struct File {
+    pub body: Vec<u8>,
+    /// Its type, as `Content-Type` says it.
+    pub kind: &'static str,
+    pub etag: String,
+    /// When it was changed, in milliseconds since 1970.
+    pub modified: u64,
+}
+
+#[derive(Drop)]
+pub struct Files {
+    /// Each with its path in the folder, such as `fonts/LICENSE`.
+    files: Vec<(String, File)>,
+    /// The paths of the folders, with the top one, which is empty.
+    folders: Vec<String>,
+    /// Those of `BY_NAME` that are there, by their addresses.
+    named: Vec<(&'static str, File)>,
+}
+
+impl Files {
+    pub fn count(&self) -> usize {
+        self.files.len()
+    }
+
+    /// The file with this path.
+    pub fn file(&self, path: &str) -> Option<&File> {
+        for (name, file) in &self.files {
+            if name.as_str() == path {
+                return Some(file);
+            }
+        }
+        None
+    }
+
+    pub fn has_folder(&self, path: &str) -> bool {
+        for name in &self.folders {
+            if name.as_str() == path {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The file that is served at this address by name, if it is there.
+    pub fn named(&self, address: &str) -> Option<&File> {
+        for (name, file) in &self.named {
+            if is_route(address, *name) {
+                return Some(file);
+            }
+        }
+        None
+    }
+}
+
+/// Whether Express takes an address for this route, which is in lower case: in any case, and with a slash after it or not.
+pub fn is_route(address: &str, route: &str) -> bool {
+    let bare = match address.strip_suffix("/") {
+        Some(it) => it,
+        None => address,
+    };
+    bare.eq_ignore_ascii_case(route)
+}
+
+/// Reads the folder. The error says what is wrong, to go after the name of the setting. What starts with a dot is passed over, since no request gets it.
+///
+/// **A link stops it**, since it could bring in a file from elsewhere, and so does anything else that is neither a file nor a folder.
+#[unconfined]
+pub fn load(dir: &str) -> Result<Files, String> {
+    let mut it = Files { files: Vec::new(), folders: Vec::new(), named: Vec::new() };
+    let mut total: usize = 0;
+    let mut waiting: Vec<String> = Vec::new();
+    waiting.push(String::new());
+    while let Some(folder) = waiting.pop() {
+        let Ok(entries) = fs::read_dir(at(dir, folder.as_str()).as_str()) else { return Err(about("can't read the folder", folder.as_str())); };
+        for entry in entries {
+            let Ok(entry) = entry else { return Err(about("can't read the folder", folder.as_str())); };
+            let name = entry.file_name();
+            let Ok(name) = str::from_utf8(name.as_encoded_bytes()) else { return Err(about("a name is not UTF-8 in the folder", folder.as_str())); };
+            let path = if folder.len() > 0 { at(folder.as_str(), name) } else { name.to_string() };
+            let Ok(kind) = fs::symlink_metadata(at(dir, path.as_str()).as_str()) else { return Err(about("can't look at", path.as_str())); };
+            if kind.is_symlink() {
+                return Err(about("there is a symbolic link", path.as_str()));
+            }
+            if name.starts_with(".") {
+                continue;
+            }
+            if kind.is_dir() {
+                if waiting.len().saturating_add(it.folders.len()) >= MOST_FILES {
+                    return Err(" has more than 2000 folders in it".to_string());
+                }
+                waiting.push(path);
+                continue;
+            }
+            if !kind.is_file() {
+                return Err(about("this is neither a file nor a folder", path.as_str()));
+            }
+            if it.files.len() >= MOST_FILES {
+                return Err(" has more than 2000 files in it".to_string());
+            }
+            let left = MOST_BYTES.saturating_sub(total);
+            let Some(kind) = type_of(name) else { return Err(about("no type is known for the ending of", path.as_str())); };
+            let file = match read(at(dir, path.as_str()).as_str(), kind, if left < LONGEST { left } else { LONGEST }) {
+                Ok(it) => it,
+                Err(error) if matches!(error.kind(), ErrorKind::FileTooLarge) => {
+                    return Err(about("over 16 MiB in one file, or 64 MiB in all, with", path.as_str()));
+                }
+                Err(_) => return Err(about("can't read", path.as_str())),
+            };
+            total = total.saturating_add(file.body.len());
+            it.files.push((path, file));
+        }
+        it.folders.push(folder);
+    }
+    if it.file("index.html").is_none() {
+        return Err(" has no index.html in it".to_string());
+    }
+    for (address, path, kind) in BY_NAME {
+        let Some(file) = it.file(path) else { continue; };
+        // Express reads these as text, and would write another where it can't.
+        if str::from_utf8(file.body.as_slice()).is_err() {
+            return Err(about("this is not UTF-8", path));
+        }
+        let named = File { body: file.body.clone(), kind, etag: tag(file.body.as_slice()), modified: file.modified };
+        it.named.push((address, named));
+    }
+    Ok(it)
+}
+
+fn at(folder: &str, name: &str) -> String {
+    let mut path = folder.to_string();
+    path.push('/');
+    path.push_str(name);
+    path
+}
+
+fn about(what: &str, path: &str) -> String {
+    let mut why = ": ".to_string();
+    why.push_str(what);
+    why.push_str(" /");
+    why.push_str(path);
+    why
+}
+
+/// `FileTooLarge` if it has more than `most` bytes.
+#[unconfined]
+fn read(at: &str, kind: &'static str, most: usize) -> io::Result<File> {
+    let mut open = Open::open(at)?;
+    let about = open.metadata()?;
+    if about.len() > most as u64 {
+        return Err(io::Error::from(ErrorKind::FileTooLarge));
+    }
+    let Some(modified) = milliseconds(about.modified()?) else { return Err(io::Error::from(ErrorKind::InvalidData)); };
+    let mut body: Vec<u8> = Vec::new();
+    let mut room = [0; 65536];
+    loop {
+        let count = open.read(&mut room)?;
+        if count == 0 {
+            break;
+        }
+        // It may have grown since.
+        if body.len() > most || count > most - body.len() {
+            return Err(io::Error::from(ErrorKind::FileTooLarge));
+        }
+        body.extend_from_slice(room.split_at(count).0);
+    }
+    body.shrink_to_fit();
+    // As the package `etag` writes it of a file.
+    let mut etag = "W/\"".to_string();
+    push_hex(body.len() as u64, &mut etag);
+    etag.push('-');
+    push_hex(modified, &mut etag);
+    etag.push('"');
+    Ok(File { body, kind, etag, modified })
+}
+
+/// A file's time as Node gives it in `mtime`. None before 1970 and after the year 9999.
+///
+/// Node adds the seconds and the rest as one double, which between 2004 and 2039 has 4096 steps in a millisecond, and rounds that to a millisecond, a half up. So it goes up from
+/// 2047.5 of these steps on.
+fn milliseconds(time: SystemTime) -> Option<u64> {
+    let since = time.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+    if since.as_secs() > dates::LAST {
+        return None;
+    }
+    let nanos = since.subsec_nanos();
+    let up = if nanos % 1000000 >= 499878 { 1 } else { 0 };
+    Some(since.as_secs().saturating_mul(1000).saturating_add((nanos / 1000000) as u64).saturating_add(up))
+}
+
+/// The type that the ending of a name says, as the package `mime-types` has it. None for an ending that is not here, so that a new kind of file is not
+/// served as something else than what the door in TypeScript says. A licence has no ending, and there it is only bytes.
+fn type_of(name: &str) -> Option<&'static str> {
+    if name == "LICENSE" {
+        return Some("application/octet-stream");
+    }
+    let (_, ending) = name.rsplit_once('.')?;
+    Some(match ending.to_ascii_lowercase().as_str() {
+        "html" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" => "text/javascript; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
+        "txt" => "text/plain; charset=utf-8",
+        "md" => "text/markdown; charset=utf-8",
+        "xml" => "application/xml",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" => "image/jpeg",
+        "webp" => "image/webp",
+        "ico" => "image/vnd.microsoft.icon",
+        "woff2" => "font/woff2",
+        _ => return None,
+    })
+}

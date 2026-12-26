@@ -1,0 +1,519 @@
+//! Which answer a request gets, as the door in TypeScript gives it: its routes for `/.well-known/` and `/v1/rattle-checks` (src/door/server.ts), and for the rest the packages `serve-static`
+//! 2.2 and `send` 1.2 with Express 5. Where these do something odd it is done here too, so that Caddy may ask either.
+//!
+//! It is a function of the files and the request alone. No contract speaks of it: src/rattle-door/pages.test.ts compares the answers of both.
+
+use crate::base::http::head::{Request, is_called};
+use crate::base::http::server;
+use crate::base::json::{hex_digit, nibble};
+use crate::dates;
+use crate::files::{CHECKS, CHECKS_FILE, File, Files, RATTLE_FILE, is_route};
+use crate::sha1::tag;
+
+type Headers = Vec<(String, String)>;
+
+/// An answer. `Answer` of rattle/base owns its body, so each would copy its file, and the memory would grow with clients who are slow to take theirs.
+#[derive(Drop)]
+pub struct Answer<'a> {
+    pub status: u16,
+    pub headers: Headers,
+    pub body: Body<'a>,
+}
+
+#[derive(Drop)]
+pub enum Body<'a> {
+    /// A few words of its own.
+    Own(Vec<u8>),
+    /// A file, or a part of one, where `Files` has it.
+    Shared(&'a [u8]),
+}
+
+impl Answer<'_> {
+    /// `{"error":"<code>"}`, as `Answer::error` of rattle/base has it.
+    pub fn error(status: u16, code: &str) -> Answer<'static> {
+        let it = server::Answer::error(status, code);
+        Answer { status: it.status, headers: it.headers, body: Body::Own(it.body) }
+    }
+}
+
+impl Body<'_> {
+    pub fn bytes(&self) -> &[u8] {
+        match self {
+            Body::Own(it) => it.as_slice(),
+            Body::Shared(it) => *it,
+        }
+    }
+}
+
+/// The answer. That to HEAD has the body of the one to GET, and the server leaves it out.
+///
+/// Without `rattle_page` the page /rattle and its rows are not there, under any name.
+pub fn answer<'a>(files: &'a Files, rattle_page: bool, request: &Request) -> Answer<'a> {
+    let (path, query) = match request.target.as_str().split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (request.target.as_str(), None),
+    };
+    let mut given = chosen(files, rattle_page, request, path, query);
+    // What the door says of all that is under /v1.
+    if is_under_v1(path) {
+        add(&mut given.headers, "Access-Control-Allow-Origin", "*");
+        add(&mut given.headers, "Access-Control-Expose-Headers", "PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-PAYMENT-RESPONSE");
+    }
+    given
+}
+
+fn chosen<'a>(files: &'a Files, rattle_page: bool, request: &Request, path: &str, query: Option<&str>) -> Answer<'a> {
+    let method = request.method.as_str();
+    // Also when the rows are hidden.
+    if method == "OPTIONS" && is_route(path, CHECKS) {
+        let mut headers: Headers = Vec::new();
+        add(&mut headers, "Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+        add(&mut headers, "Access-Control-Allow-Headers", "Content-Type, PAYMENT-SIGNATURE, X-PAYMENT");
+        add(&mut headers, "Access-Control-Max-Age", "600");
+        return Answer { status: 204, headers, body: Body::Own(Vec::new()) };
+    }
+    if method != "GET" && method != "HEAD" {
+        return not_found();
+    }
+    if let Some(file) = files.named(path) {
+        return if rattle_page || !is_route(path, CHECKS) { by_name(file, request) } else { not_found() };
+    }
+    let Some((name, ends_in_slash)) = name_of(path) else { return not_found(); };
+    let name = name.as_str();
+    let found = |name: &str| if !rattle_page && (name == RATTLE_FILE || name == CHECKS_FILE) { None } else { files.file(name) };
+    // This is seen before the path is decoded, and `ends_in_slash` after it.
+    if path.ends_with("/") {
+        let mut index = name.to_string();
+        if index.len() > 0 {
+            index.push('/');
+        }
+        index.push_str("index.html");
+        return match found(index.as_str()) {
+            Some(file) => from_folder(file, request),
+            None => not_found(),
+        };
+    }
+    if files.has_folder(name) {
+        return to_folder(path, query);
+    }
+    if ends_in_slash {
+        return not_found();
+    }
+    if let Some(file) = found(name) {
+        return from_folder(file, request);
+    }
+    let last = match name.rsplit_once('/') {
+        Some((_, last)) => last,
+        None => name,
+    };
+    if !last.contains('.') {
+        let mut page = name.to_string();
+        page.push_str(".html");
+        if let Some(file) = found(page.as_str()) {
+            return from_folder(file, request);
+        }
+    }
+    not_found()
+}
+
+fn is_under_v1(path: &str) -> bool {
+    let first = match path.strip_prefix("/") {
+        Some(rest) => match rest.split_once('/') {
+            Some((first, _)) => first,
+            None => rest,
+        },
+        None => return false,
+    };
+    first.eq_ignore_ascii_case("v1")
+}
+
+fn add(headers: &mut Headers, name: &str, value: &str) {
+    headers.push((name.to_string(), value.to_string()));
+}
+
+fn not_found() -> Answer<'static> {
+    let mut given = Answer::error(404, "not_found");
+    let etag = tag(given.body.bytes());
+    add(&mut given.headers, "ETag", etag.as_str());
+    given
+}
+
+// ---- Paths
+
+/// The path in the folder that a request names, with no slash at an end, and whether it ends in one. None if it can't be decoded, leads out of the folder, or has a name in it
+/// that starts with a dot.
+fn name_of(path: &str) -> Option<(String, bool)> {
+    let path = decode(path)?;
+    let mut names: Vec<&str> = Vec::new();
+    let mut rest = path.as_str();
+    loop {
+        let (one, after) = match rest.split_once('/') {
+            Some((one, after)) => (one, Some(after)),
+            None => (rest, None),
+        };
+        if one == ".." {
+            let _ = names.pop()?;
+        } else if one != "" && one != "." {
+            names.push(one);
+        }
+        let Some(after) = after else { break; };
+        rest = after;
+    }
+    let mut name = String::new();
+    for one in names.as_slice() {
+        if one.starts_with(".") {
+            return None;
+        }
+        if name.len() > 0 {
+            name.push('/');
+        }
+        name.push_str(*one);
+    }
+    Some((name, path.as_str().ends_with("/")))
+}
+
+/// `decodeURIComponent`: None for a `%` without two hex digits, and for bytes that are not UTF-8.
+pub fn decode(text: &str) -> Option<String> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut rest = text.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        rest = after;
+        if byte != b'%' {
+            out.push(byte);
+            continue;
+        }
+        let (&[high, low], after) = rest.split_first_chunk::<2>()?;
+        let [_, _, _, byte] = ((nibble(high)? << 4) | nibble(low)?).to_be_bytes();
+        out.push(byte);
+        rest = after;
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Sends whoever names a folder without a slash at the end to the address with one.
+fn to_folder(path: &str, query: Option<&str>) -> Answer<'static> {
+    // Several slashes at the start would be read as the name of another site.
+    let mut to = if path.starts_with("//") { "/".to_string() } else { String::new() };
+    to.push_str(if path.starts_with("//") { path.trim_start_matches('/') } else { path });
+    to.push('/');
+    if let Some(query) = query {
+        to.push('?');
+        to.push_str(query);
+    }
+    let to = encode(to.as_str());
+
+    let mut body = "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>Redirecting</title>\n</head>\n<body>\n<pre>Redirecting to ".to_string();
+    for c in to.as_str().chars() {
+        match c {
+            '"' => body.push_str("&quot;"),
+            '&' => body.push_str("&amp;"),
+            '\'' => body.push_str("&#39;"),
+            '<' => body.push_str("&lt;"),
+            '>' => body.push_str("&gt;"),
+            _ => body.push(c),
+        }
+    }
+    body.push_str("</pre>\n</body>\n</html>\n");
+    let mut headers: Headers = Vec::new();
+    add(&mut headers, "Content-Type", "text/html; charset=UTF-8");
+    add(&mut headers, "Content-Security-Policy", "default-src 'none'");
+    add(&mut headers, "X-Content-Type-Options", "nosniff");
+    add(&mut headers, "Location", to.as_str());
+    Answer { status: 301, headers, body: Body::Own(body.into_bytes()) }
+}
+
+/// The package `encodeurl`, for ASCII: what may not stand in an address is escaped, and an escape that is there stays. A `%` that begins none is escaped with what made it none.
+fn encode(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        // How many of the next bytes belong to a bad escape.
+        let more: usize = if byte != b'%' {
+            0
+        } else {
+            match after {
+                [first, ..] if !first.is_ascii_hexdigit() => 1,
+                [_, second, ..] if !second.is_ascii_hexdigit() => 2,
+                [] => 0,
+                _ => {
+                    out.push('%');
+                    rest = after;
+                    continue;
+                }
+            }
+        };
+        let is_bad = byte == b'%' || matches!(byte, b' ' | b'"' | b'<' | b'>' | b'`' | b'{' | b'}');
+        if is_bad { encode_byte(byte, &mut out) } else { out.push(byte as char) }
+        let (bad, after) = after.split_at_checked(more).unwrap_or((&[], after));
+        for &one in bad {
+            encode_byte(one, &mut out);
+        }
+        rest = after;
+    }
+    out
+}
+
+/// `encodeURI` of one byte of ASCII.
+fn encode_byte(byte: u8, out: &mut String) {
+    let stays = byte.is_ascii_alphanumeric()
+        || matches!(byte, b';' | b',' | b'/' | b'?' | b':' | b'@' | b'&' | b'=' | b'+' | b'$' | b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')' | b'#');
+    if stays {
+        out.push(byte as char);
+    } else {
+        out.push('%');
+        out.push((hex_digit(byte / 16) as char).to_ascii_uppercase());
+        out.push((hex_digit(byte % 16) as char).to_ascii_uppercase());
+    }
+}
+
+// ---- Files
+
+/// `res.send` of Express: the whole body, or 304. It knows no ranges, and says no time.
+fn by_name<'a>(file: &'a File, request: &Request) -> Answer<'a> {
+    let mut headers: Headers = Vec::new();
+    add(&mut headers, "ETag", file.etag.as_str());
+    if is_fresh(request, file.etag.as_str(), None) {
+        return Answer { status: 304, headers, body: Body::Own(Vec::new()) };
+    }
+    add(&mut headers, "Content-Type", file.kind);
+    Answer { status: 200, headers, body: Body::Shared(file.body.as_slice()) }
+}
+
+/// `send`: the file, a part of it, 304, or why not.
+fn from_folder<'a>(file: &'a File, request: &Request) -> Answer<'a> {
+    let written = file.modified / 1000;
+    let seconds = i64::try_from(written).unwrap_or(i64::MAX);
+    let etag = file.etag.as_str();
+    let mut headers: Headers = Vec::new();
+    add(&mut headers, "Accept-Ranges", "bytes");
+    add(&mut headers, "Cache-Control", "public, max-age=0");
+    add(&mut headers, "Last-Modified", dates::write(written).as_str());
+    add(&mut headers, "ETag", etag);
+    if has_failed(request, etag, seconds) {
+        return failed(412, file, headers);
+    }
+    if is_fresh(request, etag, Some(seconds)) {
+        return Answer { status: 304, headers, body: Body::Own(Vec::new()) };
+    }
+    let part = match value(request, b"range") {
+        Some(wanted) => part_of(wanted.as_str(), file.body.len()),
+        None => Part::Whole,
+    };
+    match part {
+        Part::Beyond if is_same(request, etag, seconds) => {
+            add(&mut headers, "Content-Range", range_text(None, file.body.len()).as_str());
+            failed(416, file, headers)
+        }
+        Part::Piece { from, count } if is_same(request, etag, seconds) => {
+            let some = match file.body.as_slice().split_at_checked(from) {
+                Some((_, rest)) => match rest.split_at_checked(count) {
+                    Some((some, _)) => some,
+                    None => rest,
+                },
+                None => &[],
+            };
+            let last = from.saturating_add(count).saturating_sub(1);
+            add(&mut headers, "Content-Range", range_text(Some((from, last)), file.body.len()).as_str());
+            add(&mut headers, "Content-Type", file.kind);
+            Answer { status: 206, headers, body: Body::Shared(some) }
+        }
+        _ => {
+            add(&mut headers, "Content-Type", file.kind);
+            Answer { status: 200, headers, body: Body::Shared(file.body.as_slice()) }
+        }
+    }
+}
+
+/// The door's error after `send` has written the headers of the file: they stay, its type too, but Express gives that a `charset`.
+fn failed(status: u16, file: &File, headers: Headers) -> Answer<'static> {
+    let mut headers = headers;
+    let mut kind = file.kind.to_string();
+    if !kind.as_str().contains("charset=") {
+        kind.push_str("; charset=utf-8");
+    }
+    add(&mut headers, "Content-Type", kind.as_str());
+    Answer { status, headers, body: Answer::error(status, "bad_request").body }
+}
+
+fn range_text(some: Option<(usize, usize)>, size: usize) -> String {
+    let mut out = "bytes ".to_string();
+    match some {
+        Some((first, last)) => {
+            out.push_str(first.to_string().as_str());
+            out.push('-');
+            out.push_str(last.to_string().as_str());
+        }
+        None => out.push('*'),
+    }
+    out.push('/');
+    out.push_str(size.to_string().as_str());
+    out
+}
+
+// ---- What a request asks for
+
+/// The value of a header as Node gives it. Of one that comes twice Node keeps the first if it is a date, and joins the others here. None if it is empty, which is as good as none.
+fn value(request: &Request, name: &[u8]) -> Option<String> {
+    let is_date = name == b"if-modified-since" || name == b"if-unmodified-since";
+    let mut found: Option<String> = None;
+    for (one, text) in &request.headers {
+        if !is_called(one.as_bytes(), name) {
+            continue;
+        }
+        match &mut found {
+            None => found = Some(text.clone()),
+            Some(_) if is_date => {}
+            Some(all) => {
+                all.push_str(", ");
+                all.push_str(text.as_str());
+            }
+        }
+    }
+    let found = found?;
+    if found.len() > 0 { Some(found) } else { None }
+}
+
+/// Whether a list of tags has this one, weak or strong. Only spaces around a tag are no part of it.
+fn has_tag(list: &str, etag: &str) -> bool {
+    let mut rest = list;
+    loop {
+        let (one, after) = match rest.split_once(',') {
+            Some((one, after)) => (one, Some(after)),
+            None => (rest, None),
+        };
+        let one = one.trim_matches(' ');
+        // `W/` before a weak tag is taken too.
+        if one == etag || etag.strip_prefix("W/") == Some(one) || one.strip_prefix("W/") == Some(etag) {
+            return true;
+        }
+        let Some(after) = after else { return false; };
+        rest = after;
+    }
+}
+
+/// Whether `If-Match` or `If-Unmodified-Since` says not to answer. Without a date the second says nothing.
+fn has_failed(request: &Request, etag: &str, seconds: i64) -> bool {
+    if let Some(list) = value(request, b"if-match") {
+        return list.as_str() != "*" && !has_tag(list.as_str(), etag);
+    }
+    match value(request, b"if-unmodified-since") {
+        Some(text) => match dates::read(text.as_str()) {
+            Some(since) => seconds > since,
+            None => false,
+        },
+        None => false,
+    }
+}
+
+/// The package `fresh`: whether what the client has is still right. `If-None-Match` goes before the time, and a reload that wants no cache gets it all.
+fn is_fresh(request: &Request, etag: &str, seconds: Option<i64>) -> bool {
+    let tags = value(request, b"if-none-match");
+    let since = value(request, b"if-modified-since");
+    if tags.is_none() && since.is_none() {
+        return false;
+    }
+    if let Some(control) = value(request, b"cache-control") {
+        let mut rest = control.as_str();
+        loop {
+            let (one, after) = match rest.split_once(',') {
+                Some((one, after)) => (one, Some(after)),
+                None => (rest, None),
+            };
+            if one.trim_ascii() == "no-cache" {
+                return false;
+            }
+            let Some(after) = after else { break; };
+            rest = after;
+        }
+    }
+    if let Some(tags) = tags {
+        return tags.as_str() == "*" || has_tag(tags.as_str(), etag);
+    }
+    let (Some(since), Some(seconds)) = (since, seconds) else { return false; };
+    match dates::read(since.as_str()) {
+        Some(since) => seconds <= since,
+        None => false,
+    }
+}
+
+/// Whether `If-Range` lets a part be sent: it names this file, or a time that is not before it, or is not there.
+fn is_same(request: &Request, etag: &str, seconds: i64) -> bool {
+    let Some(text) = value(request, b"if-range") else { return true; };
+    let text = text.as_str();
+    if text.contains('"') {
+        return text.contains(etag);
+    }
+    match dates::read(text) {
+        Some(since) => seconds <= since,
+        None => false,
+    }
+}
+
+/// What a `Range` asks for.
+#[derive(Clone, Copy)]
+enum Part {
+    /// All of it: it is not in form, or asks for several parts.
+    Whole,
+    /// Nothing that there is.
+    Beyond,
+    Piece { from: usize, count: usize },
+}
+
+/// The package `range-parser`, with `combine`: parts that touch are one. A part that begins past the end is passed over, and so is one of the last bytes that asks for more than there are.
+fn part_of(text: &str, size: usize) -> Part {
+    let Some(list) = text.strip_prefix("bytes=") else { return Part::Whole; };
+    let mut parts: Vec<(usize, usize)> = Vec::new();
+    let mut rest = list;
+    loop {
+        let (one, after) = match rest.split_once(',') {
+            Some((one, after)) => (one, Some(after)),
+            None => (rest, None),
+        };
+        let Some((first, last)) = one.split_once('-') else { return Part::Whole; };
+        let (first, last) = (first.trim_ascii(), last.trim_ascii());
+        // From here to before there.
+        let (from, to) = if first.len() == 0 {
+            let Some(count) = position(last) else { return Part::Whole; };
+            if count > size { (size, size) } else { (size.saturating_sub(count), size) }
+        } else {
+            let Some(from) = position(first) else { return Part::Whole; };
+            let to = if last.len() == 0 {
+                size
+            } else {
+                let Some(last) = position(last) else { return Part::Whole; };
+                if last < size { last.saturating_add(1) } else { size }
+            };
+            (from, to)
+        };
+        if from < to {
+            parts.push((from, to));
+        }
+        let Some(after) = after else { break; };
+        rest = after;
+    }
+    parts.sort();
+    let mut all: Option<(usize, usize)> = None;
+    for &(from, to) in parts.as_slice() {
+        all = match all {
+            None => Some((from, to)),
+            Some((_, end)) if from > end => return Part::Whole,
+            Some((start, end)) => Some((start, if to > end { to } else { end })),
+        };
+    }
+    match all {
+        Some((from, to)) => Part::Piece { from, count: to.saturating_sub(from) },
+        None => Part::Beyond,
+    }
+}
+
+/// A number of digits alone. One that is too large for 64 bits is as good as the largest: no file has so many bytes.
+fn position(text: &str) -> Option<usize> {
+    let mut n: usize = 0;
+    for &byte in text.as_bytes() {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        n = n.saturating_mul(10).saturating_add((byte - b'0') as usize);
+    }
+    if text.len() > 0 { Some(n) } else { None }
+}

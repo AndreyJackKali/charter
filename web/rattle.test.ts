@@ -144,13 +144,25 @@ test('the built page carries the whole list in its HTML, with no script to run',
   assert.equal(readFileSync(join(out, 'rattle-checks.json'), 'utf8'), read('../docs/rattle-checks.json'));
 });
 
+// Then a machine that has just built the one takes the website of the other from there, with the same file times, and an ETag is the same from both servers.
+test('the images of the door and of charter-pages build the website with the same lines', () => {
+  const stage = (file: string): string[] => {
+    const lines = read(`../deploy/${file}/Dockerfile`).split('\n').filter((line) => line !== '' && !line.startsWith('#'));
+    const [from, next] = lines.flatMap((line, at) => (line.startsWith('FROM ') ? [at] : []));
+    return lines.slice(from, next);
+  };
+  assert.match(stage('door')[0]!, / AS build$/);
+  assert.ok(stage('door').some((line) => line.startsWith('RUN npm run build')));
+  assert.deepEqual(stage('pages'), stage('door'));
+});
+
 // Every image that runs `npm run build` builds the web from what it copies in, and .dockerignore decides what it may copy.
 test('every image that runs npm run build has the files the page is built from', () => {
   const root = fileURLToPath(new URL('../', import.meta.url));
   const files = ['deploy', 'jobs'].flatMap((d) => readdirSync(join(root, d), { recursive: true, encoding: 'utf8' }).map((f) => join(d, f)))
     .filter((f) => /(^|\/)Dockerfile[^/]*$/.test(f) && !f.includes('node_modules'));
   const built = files.filter((f) => /^RUN npm run build/m.test(readFileSync(join(root, f), 'utf8')));
-  assert.deepEqual(built.sort(), ['deploy/allow/Dockerfile', 'deploy/door/Dockerfile', 'deploy/fund/Dockerfile']);
+  assert.deepEqual(built.sort(), ['deploy/allow/Dockerfile', 'deploy/door/Dockerfile', 'deploy/fund/Dockerfile', 'deploy/pages/Dockerfile']);
   for (const file of built) {
     const dockerfile = readFileSync(join(root, file), 'utf8');
     const buildStage = dockerfile.slice(0, dockerfile.indexOf('RUN npm run build'));

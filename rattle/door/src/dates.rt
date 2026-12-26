@@ -1,0 +1,141 @@
+//! The dates of HTTP, such as `Sat, 26 Dec 2026 13:00:00 GMT`, and of the request log, such as `2026-12-26T13:00:00.000Z`. The first is the one form that a server may write, and the one that browsers and caches send. `Date.parse`,
+//! which the door in TypeScript reads them with, takes many others. Here they are no date (rattle/README.md).
+//!
+//! No contract speaks of any of this.
+
+const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/// Days from the first of March of the year 0 to the first of January 1970.
+const TO_1970: u64 = 719468;
+
+/// The last second that has a year of four digits.
+pub const LAST: u64 = 253402300799;
+
+/// The year, the month from 0 for January, and the day of the month, of a day since 1970.
+fn date_of(day_count: u64) -> (u64, u64, u64) {
+    // Counted from the first of March, so that a leap day is the last of its year. An era has 400 years.
+    let days = day_count.saturating_add(TO_1970);
+    let (era, day) = (days / 146097, days % 146097);
+    let year = day.saturating_sub(day / 1460).saturating_add(day / 36524).saturating_sub(day / 146096) / 365;
+    let day = day.saturating_sub(year.saturating_mul(365).saturating_add(year / 4).saturating_sub(year / 100));
+    let month = day.saturating_mul(5).saturating_add(2) / 153;
+    let date = day.saturating_sub(month.saturating_mul(153).saturating_add(2) / 5).saturating_add(1);
+    // January is the tenth month of a year that begins with March.
+    let year = year.saturating_add(era.saturating_mul(400)).saturating_add(if month >= 10 { 1 } else { 0 });
+    (year, (month % 12 + 2) % 12, date)
+}
+
+/// The date of a time in seconds since 1970, of at most `LAST`.
+pub fn write(seconds: u64) -> String {
+    let (year, month, date) = date_of(seconds / 86400);
+    let mut out = String::new();
+    out.push_str(name_at(&DAYS, seconds / 86400 % 7));
+    out.push_str(", ");
+    push_number(date, 2, &mut out);
+    out.push(' ');
+    out.push_str(name_at(&MONTHS, month));
+    out.push(' ');
+    push_number(year, 4, &mut out);
+    out.push(' ');
+    push_time(seconds % 86400, &mut out);
+    out.push_str(" GMT");
+    out
+}
+
+/// A time in milliseconds since 1970 as `toISOString` writes it, up to the year 9999.
+pub fn write_iso(ms: u64) -> String {
+    let seconds = ms / 1000;
+    let (year, month, date) = date_of(seconds / 86400);
+    let mut out = String::new();
+    push_number(year, 4, &mut out);
+    out.push('-');
+    push_number(month.saturating_add(1), 2, &mut out);
+    out.push('-');
+    push_number(date, 2, &mut out);
+    out.push('T');
+    push_time(seconds % 86400, &mut out);
+    out.push('.');
+    push_number(ms % 1000, 3, &mut out);
+    out.push('Z');
+    out
+}
+
+/// A second of a day, as `13:00:00`.
+fn push_time(second: u64, out: &mut String) {
+    push_number(second / 3600, 2, out);
+    out.push(':');
+    push_number(second / 60 % 60, 2, out);
+    out.push(':');
+    push_number(second % 60, 2, out);
+}
+
+fn name_at(names: &[&'static str], place: u64) -> &'static str {
+    match names.get(place as usize) {
+        Some(name) => *name,
+        None => "",
+    }
+}
+
+fn push_number(n: u64, width: usize, out: &mut String) {
+    let digits = n.to_string();
+    let mut missing = width;
+    while missing > digits.len() {
+        out.push('0');
+        missing -= 1;
+    }
+    out.push_str(digits.as_str());
+}
+
+/// The time that a date says, in seconds since 1970. None if it is not in this form, or before the year 100.
+///
+/// As in JavaScript, nobody looks whether the day of the week is right, and a 31st of a shorter month is a day of the next.
+pub fn read(text: &str) -> Option<i64> {
+    let &[
+        w0, w1, w2, b',', b' ', d0, d1, b' ', m0, m1, m2, b' ', y0, y1, y2, y3, b' ',
+        h0, h1, b':', i0, i1, b':', s0, s1, b' ', b'G', b'M', b'T',
+    ] = text.as_bytes() else { return None; };
+    let _ = place_of(&DAYS, &[w0, w1, w2])?;
+    let month = place_of(&MONTHS, &[m0, m1, m2])?;
+    let day = number(&[d0, d1])?;
+    let year = number(&[y0, y1, y2, y3])?;
+    let (hour, minute, second) = (number(&[h0, h1])?, number(&[i0, i1])?, number(&[s0, s1])?);
+    let is_midnight = hour == 24 && minute == 0 && second == 0;
+    if day < 1 || day > 31 || year < 100 || (hour > 23 && !is_midnight) || minute > 59 || second > 59 {
+        return None;
+    }
+    // The same count from March.
+    let (year, month) = if month < 2 { (year.saturating_sub(1), month.saturating_add(10)) } else { (year, month.saturating_sub(2)) };
+    let days = year
+        .saturating_mul(365)
+        .saturating_add(year / 4)
+        .saturating_sub(year / 100)
+        .saturating_add(year / 400)
+        .saturating_add(month.saturating_mul(153).saturating_add(2) / 5)
+        .saturating_add(day)
+        .saturating_sub(1);
+    let seconds = days.saturating_sub(TO_1970 as i64).saturating_mul(86400);
+    Some(seconds.saturating_add(hour.saturating_mul(3600)).saturating_add(minute.saturating_mul(60)).saturating_add(second))
+}
+
+fn place_of(names: &[&'static str], wanted: &[u8]) -> Option<i64> {
+    let mut place: i64 = 0;
+    for name in names {
+        if name.as_bytes() == wanted {
+            return Some(place);
+        }
+        place = place.saturating_add(1);
+    }
+    None
+}
+
+fn number(digits: &[u8]) -> Option<i64> {
+    let mut n: i64 = 0;
+    for &byte in digits {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        n = n.saturating_mul(10).saturating_add((byte - b'0') as i64);
+    }
+    Some(n)
+}

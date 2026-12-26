@@ -1,5 +1,5 @@
-# These images build from the repo root: deploy/door, deploy/fund and deploy/allow copy package*.json, tsconfig.json, src, web, scripts,
-# docs/rattle-checks.json and core/bin;
+# These images build from the repo root: deploy/door, deploy/fund, deploy/allow and deploy/pages copy package*.json, tsconfig.json, src, web, scripts,
+# docs/rattle-checks.json and core/bin, and deploy/pages rattle/bin/charter-door;
 # jobs/hermes copies package*.json, dist, jobs/hermes. Everything else stays out of the context.
 node_modules
 .git

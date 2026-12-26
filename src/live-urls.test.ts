@@ -30,6 +30,13 @@ test('no live file names the old storefront', () => {
   assert.deepEqual(liveFilesContaining(OLD), []);
 });
 
+// src/rattle-door/caddy.test.ts takes the old names from the snippet, so a misspelt one would pass there.
+test('Caddy still answers for the old storefront', () => {
+  const snippet = readFileSync(new URL('../deploy/door/Caddy.snippet', import.meta.url), 'utf8');
+  const names = snippet.split('\n').filter((line) => /^[a-z0-9].*\{$/.test(line)).flatMap((line) => line.slice(0, -2).split(', '));
+  assert.ok(names.includes(OLD), names.join(', '));
+});
+
 // charter.ar.io was the landing page on Arweave; it now only says Charter moved, and its redirect drops #proof.
 test('no live file links the retired charter.ar.io page', () => {
   assert.deepEqual(liveFilesContaining('charter.ar.io'), []);

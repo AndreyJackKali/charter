@@ -1,9 +1,11 @@
-# Append to /opt/toon-relay/deploy/Caddyfile. It is a read-only single-file
-# bind mount: back it up, write in place (cat new > Caddyfile, never sed -i),
-# then docker cp it to deploy-caddy-1:/tmp/Caddyfile and
-# caddy reload --config /tmp/Caddyfile. The door is on relay_deploy_net.
+# Charter's part of /opt/toon-relay/deploy/Caddyfile, where other sites are too.
+# That file is a read-only single-file bind mount of deploy-caddy-1: never mv or
+# sed -i it, and write into it only what caddy validate has passed. The commands,
+# also for going back: docs/ops.md, "Caddy on the box". It needs Caddy 2.8 or
+# later. The door is on relay_deploy_net, and so is charter-pages. This file
+# works with charter-pages stopped or not there.
 #
-# Four names, one door. charterhome.dev is the canonical address: its / is the
+# Four names, one site. charterhome.dev is the canonical address: its / is the
 # landing page (the door's /home), every other path is the door. The storefront
 # for a browser is rent.charterhome.dev. The two old names stay as aliases for
 # callers that still use them (charter.mainnet.toonprotocol.dev is an A record in
@@ -15,11 +17,10 @@
 # same origin (wallet RPC and signing go through the injected wallet, not the
 # page). Links to Basescan and Solscan are navigations, which CSP does not
 # govern. Anything else is a bug and shows up as a CSP violation in the console.
-(charter_door) {
+
+# What each answer gets, whoever gave it. The matchers are in charter_door.
+(charter_answers) {
 	encode zstd gzip
-	request_body {
-		max_size 64KB
-	}
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		X-Content-Type-Options nosniff
@@ -39,14 +40,77 @@
 	# because the popup needs its opener link; the SDK refuses same-origin.
 	# Caddy runs a header directive with no matcher AFTER the matched ones, so a general Content-Security-Policy
 	# would overwrite the approval page's (seen live 2026-11-25). Each policy therefore has its own matcher.
-	@notallow not path /allow /allow.html /allow.js /residents /residents.html /residents.js
 	header @notallow Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
-	@allow path /allow /allow.html /allow.js
 	header @allow Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self' https://keys.coinbase.com https://rpc.wallet.coinbase.com https://chain-proxy.wallet.coinbase.com https://mainnet.base.org; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
 	# The residents page reads each resident's card from that resident's own home, so connect-src takes any https origin there and only there.
-	@residents path /residents /residents.html /residents.js
 	header @residents Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self' https:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
-	reverse_proxy charter-door:3701
+}
+
+# charter-pages takes 128 connections, and closes one more without an answer. If it does not take a connection within 1 s, closes it, or says nothing for 2 s, that is a
+# 502, 503 or 504 here, for which `handle_errors` below asks the door. For the next 10 s it is not asked at all, so that only those who came in that moment have waited.
+# An answer that had begun when the program ended is cut off.
+#
+# The door is not a second address here, though that would be shorter: Caddy would then hold these limits against the door too, and give everybody a 503 for 10 s once the
+# door took 2 s for one page while charter-pages was away. A visitor could bring that about. As it is, the door is asked for a page as it was before charter-pages.
+(charter_pages) {
+	reverse_proxy charter-pages:3702 {
+		fail_duration 10s
+		transport http {
+			dial_timeout 1s
+			response_header_timeout 2s
+			# Caddy has a store of connections for each place where this is imported, four in all, and by itself keeps up to 32 in each. After a crowd those would
+			# take every place of the program for 2 minutes.
+			keepalive_idle_conns_per_host 8
+		}
+	}
+}
+
+(charter_door) {
+	@notallow not path /allow /allow.html /allow.js /residents /residents.html /residents.js
+	@allow path /allow /allow.html /allow.js
+	@residents path /residents /residents.html /residents.js
+	import charter_answers
+	request_body {
+		max_size 64KB
+	}
+	# Pages come from the program in Rattle. The API, the MCP server, the campaign link, what is no GET or HEAD, and what has a body stay with the TypeScript door.
+	@pages {
+		method GET HEAD
+		not path /v1 /v1/* /mcp /mcp/* /openapi.json /openapi.json/* /moltbook /moltbook/*
+		not header Content-Length *
+		not header Transfer-Encoding *
+	}
+	@checks {
+		method GET HEAD OPTIONS
+		path /v1/rattle-checks
+		not header Content-Length *
+		not header Transfer-Encoding *
+	}
+	handle @pages {
+		import charter_pages
+	}
+	handle @checks {
+		import charter_pages
+	}
+	handle {
+		reverse_proxy charter-door:3701
+	}
+	# Only what charter-pages was asked. An error of the door itself stays what it is. Caddy starts anew here: the path is that of the visitor, and no header is set.
+	handle_errors 502 503 504 {
+		handle @pages {
+			@landing {
+				host charterhome.dev
+				path /
+			}
+			rewrite @landing /home
+			import charter_answers
+			reverse_proxy charter-door:3701
+		}
+		handle @checks {
+			import charter_answers
+			reverse_proxy charter-door:3701
+		}
+	}
 }
 
 charterhome.dev {

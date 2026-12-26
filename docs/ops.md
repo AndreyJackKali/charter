@@ -20,6 +20,7 @@ change (the toon2 host, the door's Solana channel, the payer service) and stay a
 | outside usage (`charter-usage-check.sh`) | the Hetzner box, in `charter-ops.timer` | every 5 min | Telegram DM to Drew, one per event |
 | Charter's X account (`charter-social`, container) | the Hetzner box, beside `charter-door` | loops every 5 and 10 min, Telegram bot always on | its own Telegram bot to Drew: every post, reply, drop and loop error |
 | the Rattle host and its collector (`charter-host-watch.sh`, "The watch on the Rattle host") | each server that was switched to it, `charter-host-watch.service` of the user `charter` | every 15 s | Telegram DM to Drew, once down, once back, for each key on its own |
+| the website in Rattle (`charter-pages`, container), and `charter-pages-check.sh` ("The pages in Rattle") | the Hetzner box, beside `charter-door` | always on; the check every 5 min, in `charter-ops.timer` | Telegram DM to Drew, once down, once back, for the keys `pages`, `pages-restart` and `pages-differs` each on its own |
 | home watch (`charter-home-watch.sh`) | the `toon2` VM, user timer `charter-home-watch.timer` | every 5 min | Telegram DM to Drew: a late tick, a lapse, a recovery |
 
 **One door for one data folder.** The image starts the door under `flock` on `/data/door.lock`, held for as long
@@ -73,17 +74,260 @@ When "Charter door down" arrives:
 ## Who reaches the door
 
 The door appends one JSON line per request to `/root/charter-door/data/requests.jsonl`: time, method, path, status,
-milliseconds, user agent, the referrer's host, and whether a payment header came with it. It never records the client
+milliseconds, user agent, the referrer's host, a code for the visitor, and whether a payment header came with it. It never records the client
 IP, the query string or the body. Past 5 MiB the file rolls to `requests.jsonl.1`, one old file kept.
-`CHARTER_REQUEST_LOG=off` in door.env turns it off. The canary's own requests are in there too. On the box:
+`CHARTER_REQUEST_LOG=off` in door.env turns it off, for the door only. Page views are written by `charter-pages`, where that runs: it knows the same setting, so put `CHARTER_REQUEST_LOG: 'off'`
+under `environment:` in `deploy/pages/docker-compose.yml` too, there and in the repo, and `up -d`. The canary's own requests are in there too.
+
+`charter-door pages`, the website in Rattle, keeps the same lines in a file of its own, `requests-pages.jsonl`, and `requests-pages.jsonl.1`, in
+`/root/charter-pages/log`. Whoever answered a request has its line, so read both. Its container's own health check adds a `/robots.txt` with no user agent every 30 seconds, and
+`charter-pages-check.sh` a `/rattle` to both logs every 5 minutes.
+
+- **Lines of `requests-pages.jsonl` can be missing.** Under more load than the disk takes, or on a full disk, it drops lines rather than wait. It says how many in its own output:
+  `charter-door pages: 12 lines of the request log were dropped`. If the folder can't be written, it drops every line, and says so in the same way. The lines that wait when the program is stopped, at most 500 and as
+  many on their way to the disk, are lost without a word, so each deploy may lose some.
+- **A visitor's code, `v`, can't be matched between the two logs.** Each program makes it with a secret of its own, which is another each day and after each start. So one visitor has one code in each, and to count
+  the visitors of both together counts most of them twice.
+
+On the box:
 
 ```bash
-jq -r '.ua // "(none)"' /root/charter-door/data/requests.jsonl | sort | uniq -c | sort -rn | head -20
+PAGES=/root/charter-pages/log
+jq -r '.ua // "(none)"' /root/charter-door/data/requests.jsonl "$PAGES"/requests-pages.jsonl | sort | uniq -c | sort -rn | head -20
 ```
 
 ```bash
-jq -r 'select(.paid or .p == "/v1/rent" or .p == "/openapi.json" or .p == "/llms.txt") | [.t,.m,.p,.s,.paid,.ua] | @tsv' /root/charter-door/data/requests.jsonl | tail -40
+jq -r 'select(.paid or .p == "/v1/rent" or .p == "/openapi.json" or .p == "/llms.txt") | [.t,.m,.p,.s,.paid,.ua] | @tsv' /root/charter-door/data/requests.jsonl "$PAGES"/requests-pages.jsonl | sort | tail -40
 ```
+
+## The pages in Rattle
+
+The container `charter-pages` (compose `deploy/pages/docker-compose.yml`, image built from the repo root) serves the website with `charter-door pages` (`rattle/README.md`, "charter-door"). It is on
+`relay_deploy_net` beside `charter-door` and publishes no port. It has 64 MiB, half a CPU, a read-only file system, and no key, no secret and none of the door's data. Its one folder is
+`/root/charter-pages/log`. It needs an x86-64 machine with AVX2: `grep -c avx2 /proc/cpuinfo` is not 0.
+
+**Who answers what** (`deploy/door/Caddy.snippet`). Caddy sends `GET` and `HEAD` of a page, and `GET`, `HEAD` and `OPTIONS` of `/v1/rattle-checks`, to `charter-pages`. The rest of `/v1`, `/mcp`,
+`/openapi.json`, `/moltbook`, every other method, and a request with a body go to `charter-door` as before. **If `charter-pages` does not answer, Caddy asks `charter-door` for the page.** For 10 seconds
+after that it asks `charter-door` at once. So what a visitor waits:
+
+| `charter-pages` is | The visitor who finds out | The others, for 10 s |
+|---|---|---|
+| stopped, not there, or full (128 connections) | some milliseconds | nothing |
+| frozen: takes the connection and says nothing | 2 seconds | nothing |
+| not reachable: the connection is not taken | 1 second | nothing |
+| killed in the middle of an answer | that answer is cut off; a reload gets the page | nothing |
+| frozen in the middle of an answer | the rest does not come. Caddy has no limit for that, as before with the door; a reload gets the page | 2 seconds for the first who asks, then nothing |
+
+While it stays frozen or not reachable, whoever comes first after each 10 seconds waits again. `src/rattle-door/caddy.test.ts` has these cases, but for the third and the last, with this snippet as it is.
+
+**To install** (each step with the owner's yes). As root on the box. First the tree, with a copy of the old one made before: `cp -a /opt/charter /opt/charter.bak-<time>`, then the merged tree into `/opt/charter`, as in "Changing a price", step 3. Nothing that runs changes by that. The order matters: the door from this tree, `charter-pages` from the same tree, the comparison, and only then Caddy.
+
+*1. Is the live door built from this tree?* If not, `charter-pages` would bring browser code that nobody has deployed yet, also the code that pays, and the comparison below can't say that nothing differs. No image says its commit, and `/opt/charter` has no
+`.git`, so the commit of each deploy has to be written down. Whether it is this tree can be seen from the files, with an image that nothing runs from:
+
+```sh
+cd /opt/charter
+docker build -q -f deploy/door/Dockerfile -t charter-door:this-tree .
+SUMS='cd /app && find dist web/dist core/bin package.json node_modules/.package-lock.json -type f -exec sha256sum {} + | LC_ALL=C sort -k 2'
+docker exec charter-door sh -c "$SUMS" > /root/door-live.sums
+docker run --rm --network none charter-door:this-tree sh -c "$SUMS" | diff /root/door-live.sums - && echo 'the same tree'
+docker rmi charter-door:this-tree
+```
+
+Without `the same tree`, deploy the door from this tree first: "The door alone", below, which keeps the image that runs now under a name. That is a step of its own: it needs its own yes, and a watch on the next payments before anything else is done. Then look again.
+
+*2. The container:*
+
+```sh
+install -d -o 1000 -g 1000 -m 700 /root/charter-pages /root/charter-pages/log
+cd /opt/charter
+docker compose -f deploy/pages/docker-compose.yml build
+docker compose -f deploy/pages/docker-compose.yml up -d
+docker inspect -f '{{.State.Health.Status}}' charter-pages      # "healthy" within about 35 seconds
+```
+
+*3. Compare it with the door that is live.* The script is made on the Mac, and runs in the door's image, which has the website's files:
+
+```sh
+# On the Mac, in the repo. Then copy it to /root/compare-pages.mjs on the box.
+npx esbuild scripts/compare-pages.ts --bundle --platform=node --format=esm --outfile=compare-pages.mjs
+# On the box.
+docker run --rm -i --network relay_deploy_net charter-door:local node --input-type=module - --other-file-times charter-pages:3702 charter-door:3701 < /root/compare-pages.mjs
+```
+
+It has to end with `0 answers differ`. **A difference is a stop**, not something to go past: find out why, and do not touch Caddy before. It writes about 1,500 lines to the door's request log. Then the check, which has to say `ok` three times:
+
+```sh
+bash /opt/charter/deploy/ops/install-box.sh && charter-pages-check.sh
+```
+
+To see the alert, which comes on the second look in a row:
+
+```sh
+docker stop charter-pages; charter-pages-check.sh --alert; charter-pages-check.sh --alert      # one message: down
+docker start charter-pages; sleep 35; charter-pages-check.sh --alert                           # two: back, and started again
+charter-pages-check.sh --alert                                                                 # one: that is over
+```
+
+*4. Caddy,* as below, with the looks after it.
+
+**The door alone,** only while `charter-pages` is not installed. The tag goes on the image that runs, before the build takes `charter-door:local` for the new one. If a step fails, the ones after it are not done, and only `deployed` at the end is good:
+
+```sh
+cd /opt/charter
+WAS=pre-$(date -u +%Y%m%d-%H%M%S); echo "$WAS"      # write it down, with the commit of the new tree
+docker tag "$(docker inspect -f '{{.Image}}' charter-door)" "charter-door:$WAS" &&
+  docker compose -f deploy/door/docker-compose.yml build charter-door &&
+  docker compose -f deploy/door/docker-compose.yml up -d --wait charter-door && echo deployed
+```
+
+`No such image` at the tag, and nothing was built: somebody built `charter-door:local` before without starting it, and Docker on the box keeps no image without a name, also not one that runs. There is no image to go back to then. Build one from the tree of the last deploy (its `/opt/charter.bak-<time>`)
+under a name of its own, `docker build -f deploy/door/Dockerfile -t "charter-door:$WAS" .` in that folder, and go on with the `build`. So who only builds gives the image that runs a name first.
+
+**To update the website, and at each deploy of the door,** once `charter-pages` is installed. This is in place of the block above, not after it: both images are built from the same tree before either is started again:
+
+```sh
+cd /opt/charter
+WAS=pre-$(date -u +%Y%m%d-%H%M%S); echo "$WAS"      # write it down, with the commit of the new tree
+docker tag "$(docker inspect -f '{{.Image}}' charter-door)" "charter-door:$WAS" &&
+  docker tag "$(docker inspect -f '{{.Image}}' charter-pages)" "charter-pages:$WAS" &&
+  docker compose -f deploy/door/docker-compose.yml build charter-door &&
+  docker compose -f deploy/pages/docker-compose.yml build &&
+  docker compose -f deploy/door/docker-compose.yml up -d --wait charter-door &&
+  docker compose -f deploy/pages/docker-compose.yml up -d && echo deployed
+```
+
+`--wait` is needed: while `charter-pages` is replaced, and for up to 10 seconds after, Caddy asks the door for the pages. A door that is still starting can't give them, and they would be 502.
+
+**To go back to the images before,** the website alone, if the API did not change:
+
+```sh
+WAS=pre-...
+docker tag "charter-pages:$WAS" charter-pages:local && docker compose -f /opt/charter/deploy/pages/docker-compose.yml up -d --no-build
+```
+
+`pages-differs` then alerts if a file of the two is not the same, and it is right: the website is older than the door until both are built again.
+
+**When the door goes back to an older image, `docker stop charter-pages` first,** if it is installed, or new browser code asks an older API:
+
+```sh
+WAS=pre-...
+docker stop charter-pages      # "No such container" is fine where it is not installed
+docker tag "charter-door:$WAS" charter-door:local && docker compose -f /opt/charter/deploy/door/docker-compose.yml up -d --no-build --wait charter-door && echo back
+```
+
+The door then gives its own pages, and `pages` alerts. Start `charter-pages` again only from the image of the same deploy: tag it as above.
+
+A door deployed alone leaves the old website in charge, and `pages-differs` says so within 10 minutes if a file of it changed. A door that is only started again, as for a setting, needs nothing here. Built one after the other, both have the files with the same times, so an ETag is the same from both.
+
+**One program for one log folder.** At its start the program cuts off a last line that is not whole, which could be one that another is writing. `up` stops the old container before it starts the new one. Do not use `docker compose run` with this service.
+
+**When an alert comes.** The message says whether the door answered just then. If it did, visitors get their pages from it, and nothing is urgent. `pages` and `pages-differs` come on the second look in a row, so after 5 to 10 minutes, and `pages-restart` at the first.
+
+- `pages`: `docker ps -a --filter name=charter-pages`, `docker logs --tail 20 charter-pages`. It says why it does not start: a setting, a file, its folder. `Docker does not answer`: a call took over 10 seconds or failed; `docker ps` by hand, and `systemctl status docker`. `unhealthy` and running: its places were taken for over 90 seconds (many slow visitors), or it hangs.
+  `docker restart charter-pages` ends both, and sends `pages-restart` once.
+- `pages-restart`: it ended and Docker started it again. `dmesg | grep -i oom` says whether for its memory. It is over at the next look, 5 minutes later. If it comes again and again, take it out as below.
+- `pages-differs`: it names up to three files. The two were not built from the same tree, or one of them was not started again: build and start both, as above. With `another answer to /rattle`, `CHARTER_RATTLE_PAGE` is not the same in `door.env` and in `deploy/pages/docker-compose.yml`.
+
+**To go back.** The backup of the Caddyfile, with the commands below: the door answers everything, as before. Or, with no change to Caddy, `docker stop charter-pages`: the door answers for it, and `pages` alerts. To take it out for good, go back in Caddy first, with the backup from the first install of `charter-pages`: a later one still has it (`grep -c charter-pages:3702 <backup>` must say 0),
+then `docker compose -f /opt/charter/deploy/pages/docker-compose.yml down` and `mv /root/charter-pages /root/charter-pages.old`. Without that folder the check says that it is not installed.
+
+### Caddy on the box
+
+Charter's part of `/opt/toon-relay/deploy/Caddyfile` is `deploy/door/Caddy.snippet`. Other sites are in the same file, and `deploy-caddy-1` has it as a read-only mount of that one file. So an invalid one takes every site down when Caddy is started again, and a new file in its
+place (`mv`, `sed -i`) is not seen in the container. Make the change in a copy, and write it into the file only once Caddy has taken the copy for valid:
+
+```sh
+cd /opt/toon-relay/deploy
+docker exec deploy-caddy-1 caddy version      # 2.8 or later, for `handle_errors` with codes
+BEFORE=Caddyfile.bak-$(date -u +%Y%m%d-%H%M%S)-pages; echo "$BEFORE"      # write the name down
+cp -p Caddyfile "$BEFORE" && cp -p Caddyfile Caddyfile.new
+```
+
+Now edit `Caddyfile.new`: the whole of `Caddy.snippet` goes in the place of Charter's old part, which ends with the `}` of the site `rent.charterhome.dev, ...` and starts
+
+- at the first install of `charter-pages`: at the line `(charter_door) {`, with the comment above it;
+- at an update after that: at the line `(charter_answers) {`, with the comments above it. `(charter_pages)` and `(charter_door)` come after it and go too. If one of them stays, it is there twice, and `validate` refuses the file.
+
+Look at it. The first command shows `charter_answers`, `charter_pages`, `charter_door` and the two sites, each once; the second shows nothing outside Charter's part. The snippet defines nothing else that another site could see.
+
+```sh
+grep -nE '^\((charter_|charter\))|^(rent\.)?charterhome' Caddyfile.new
+diff Caddyfile Caddyfile.new
+```
+
+Then load it.
+
+**Load `Caddyfile.new`.** The same for a change and for going back. If a step fails, the ones after it are not done, and only `reloaded` at the end is good:
+
+```sh
+docker cp Caddyfile.new deploy-caddy-1:/tmp/Caddyfile &&
+  docker exec deploy-caddy-1 caddy validate --config /tmp/Caddyfile &&
+  cat Caddyfile.new > Caddyfile &&
+  docker exec deploy-caddy-1 caddy reload --config /tmp/Caddyfile && echo reloaded
+```
+
+If `validate` says no, nothing has changed: correct `Caddyfile.new`. If it says `Valid configuration` and there is no `reloaded` at the end, the live file is the new one and Caddy still runs the old configuration, so its next start would take the new one: go back, as below.
+
+Then see that the file, the one in the mount and the one that was loaded are the same. No output is good:
+
+```sh
+MOUNTED=$(docker inspect -f '{{range .Mounts}}{{if eq .Source "/opt/toon-relay/deploy/Caddyfile"}}{{.Destination}}{{end}}{{end}}' deploy-caddy-1); echo "$MOUNTED"
+docker exec deploy-caddy-1 cat "$MOUNTED" | cmp - Caddyfile
+docker exec deploy-caddy-1 cat /tmp/Caddyfile | cmp - Caddyfile
+```
+
+If only the mount differs, the file was once replaced and not written into. What runs is right all the same, as the reload took the copy in `/tmp`, and the next start of the container mounts the file that is there now.
+
+**After the reload, see that Caddy uses `charter-pages`.** `charter-pages-check.sh` asks the container by its address, so it can't tell. A page asked for with a user agent of your own has its line in the log of the one that answered:
+
+```sh
+UA=after-reload-$(date +%s); curl -s -o /dev/null -w '%{http_code}\n' -A "$UA" https://charterhome.dev/agents; sleep 2
+grep -c "$UA" /root/charter-pages/log/requests-pages.jsonl      # 1
+grep -c "$UA" /root/charter-door/data/requests.jsonl            # 0
+```
+
+Then each of the four names, over each version of HTTP. Each line has to begin with 200. Run it in the repo, on another machine that reaches the box over UDP. HTTP/3 needs a `curl` that has it (`curl --version` says `HTTP3`; the one of macOS does not). There have to be 36 lines:
+
+```sh
+for name in $(grep -E '^[a-z0-9].*\{$' deploy/door/Caddy.snippet | tr -d ',{'); do for path in / /agents /allow; do for v in --http1.1 --http2 --http3-only; do
+  curl -s -o /dev/null -m 20 -w "%{http_code} HTTP/%{http_version} %{size_download} $name$path\n" $v "https://$name$path"
+done; done; done
+```
+
+Then the fallback, once. Both times 200, and the log grows again:
+
+```sh
+docker stop charter-pages; curl -s -o /dev/null -w '%{http_code}\n' https://charterhome.dev/; docker start charter-pages; sleep 12
+wc -l < /root/charter-pages/log/requests-pages.jsonl; curl -s -o /dev/null -w '%{http_code}\n' https://charterhome.dev/; sleep 2; wc -l < /root/charter-pages/log/requests-pages.jsonl
+```
+
+After 10 minutes, and after an hour (`MINUTES=60`):
+
+```sh
+MINUTES=10
+docker stats --no-stream charter-pages charter-door
+jq -r --arg since "$(date -u -d "$MINUTES minutes ago" +%FT%TZ)" 'select(.t > $since and (.m == "GET" or .m == "HEAD") and (.p | test("^/(v1|mcp|openapi\\.json|moltbook)(/|$)") | not)) | .p' \
+  /root/charter-door/data/requests.jsonl | sort | uniq -c | sort -rn | head
+docker logs --since "${MINUTES}m" deploy-caddy-1 2>&1 | grep -c 'error handling handler error'
+```
+
+The middle one lists the pages that the door gave. `/rattle` once every 5 minutes is `charter-pages-check.sh`, and a few after the stop above are right. **Many are a silent fallback, and this is the only place that shows it:** when the door steps in, Caddy writes nothing to its log.
+The last number is of visitors who got a page from neither, and has to be 0.
+
+A reload can cut long connections of the other sites in the file, such as WebSockets. Their clients have to connect again, so choose the moment.
+
+**Back**, with the name from above. A backup is a copy to load like any other, not one to write over the live file:
+
+```sh
+cd /opt/toon-relay/deploy
+BEFORE=Caddyfile.bak-...-pages
+rm -f Caddyfile.new
+[ -s "$BEFORE" ] && cp -p "$BEFORE" Caddyfile.new && diff Caddyfile Caddyfile.new
+```
+
+With no output at all, the name is wrong or the two are the same. Only Charter's part may differ. If anything else does, another site was changed since, and the whole backup would undo that: `cp -p Caddyfile Caddyfile.new` instead, and put only Charter's part of `$BEFORE` in the place of the one in it.
+Then "Load `Caddyfile.new`" and the three commands that compare, as above. A reload without the `docker cp` of that block loads the file that is still in `/tmp`, and says that it went well.
 
 ## Daily spend (headroom retired)
 
@@ -532,8 +776,9 @@ Done 2026-11-04 (TOON era), 30 s at 5000 to one hour at 7000, no live lease, in 
    `/opt/refuel/deploy/sign-write.sh -k /root/keys-refuel/operator-write.key -X POST -p /routes/peers -b '{"prefix":"g.toon.69b2a212547e7a9c.charter-tick","peer_id":"toon2","price":7000}' -u http://172.18.0.2:4000`
    (172.18.0.2 is `deploy-connector-rust-1`; the answer echoes the route with `"source":"runtime"`). Read back
    at `https://connector.mainnet.toonprotocol.dev/ilp` under `routes`.
-3. Door: `cp -a /opt/charter /opt/charter.bak-<date>`, rsync the tree from the Mac (no `node_modules`, `dist`,
-   `web/dist`, `.git`, `.superpowers`), `docker compose -f /opt/charter/deploy/door/docker-compose.yml up -d --build charter-door`
+3. Door: `cp -a /opt/charter /opt/charter.bak-<date>` before anything is copied over it, rsync the tree from the Mac (no `node_modules`, `dist`,
+   `web/dist`, `.git`, `.superpowers`), then build and start it as in "The pages in Rattle": "The door alone", or "To update the website" if `charter-pages` is installed.
+   Both first keep the image that runs under a name, to go back to
    (always name the service: the compose file also holds `charter-social`).
    `GET /v1/offers` shows the new offer once the host has published it; a bare `POST /v1/leases/<id>/ticks`
    answers 402 with the new amount on both schemes.
@@ -806,7 +1051,7 @@ and its own paid hours, and the takers and the cap bound what that can cost. Bot
 To turn one on:
 
 1. Set its pay, takers, periods and cap in `RECURRING_BOUNTIES`, update the table above and the total in
-   `recurring.test.ts`, and deploy the door.
+   `recurring.test.ts`, and deploy the door (with `charter-pages`, if it runs: "The pages in Rattle").
 2. Check that the grant fund wallet holds the most it can cost, beside the open one-off bounties and grants.
 3. In `door.env`, set `CHARTER_RECURRING_BOUNTIES=weekly-fault@<date>T00:00:00Z` (comma separated for more than one;
    each start is a UTC midnight, a Monday by preference, and a few days ahead so a home can be open when it
@@ -989,7 +1234,7 @@ address: send ETH on Base to that address. About 0.0005 ETH lasts on the order o
 1. Docker was not run on the Mac: build the image on the box (`docker compose -f deploy/allow/docker-compose.yml
    build`) and check it starts.
 2. `door.env` backup first (`.bak-<date>-preallow`), then set `CHARTER_ALLOW_TOKEN_FILE` and
-   `CHARTER_ALLOW_ADDRESS`; deploy the door, then `charter-allow`.
+   `CHARTER_ALLOW_ADDRESS`; deploy the door (with `charter-pages`, if it runs: "The pages in Rattle"), then `charter-allow`.
 3. `curl -sI https://charterhome.dev/allow | grep -ic content-security-policy` prints 1, and a real browser
    run shows the Coinbase dialog not blocked by `style-src` or `font-src` (widen for `/allow` only if so).
 4. `charter-allow status` is clean and `charter-allow-check.sh` prints ok, with no `spender_mismatch`.
@@ -1057,10 +1302,11 @@ chmod 600 /root/charter-social/social.env && chmod 400 /root/charter-social/secr
 
 **Build the image first.** `charter-social` has no `build:` of its own: it runs the door's image
 `charter-door:local`, and an image built before this service existed has no `dist/social/main.js`, so the
-container would crash-loop. With Drew's go, after the tree in `/opt/charter` is updated:
+container would crash-loop. With Drew's go, after the tree in `/opt/charter` is updated, first a name for the image that runs, or
+Docker deletes it with the build and the door has nothing to go back to: `docker tag charter-door:local charter-door:pre-$(date -u +%Y%m%d-%H%M%S)`. Then
 `docker compose -f /opt/charter/deploy/door/docker-compose.yml build charter-door`. That rebuilds the image
 the door runs too, so the door picks up whatever code is in the tree the next time its container is
-re-created. Only build; do not run a bare `up -d` or `up -d --build` here, which would re-create the door now.
+re-created. If `charter-pages` runs, build its image now too, and start it again with the door ("The pages in Rattle"). Only build; do not run a bare `up -d` or `up -d --build` here, which would re-create the door now.
 `charter-social` is in the compose profile `social`, so a command without `--profile social` never sees it
 and never needs `social.env`; door commands still name `charter-door`.
 
@@ -1249,7 +1495,7 @@ every voucher, does not wait, and uses its own answer. No setting is in shadow t
 Shadow is there to step back to when a rule in charge misbehaves, and to compare a new rule with live traffic if that is wanted. It
 is not a step a rule must take: the owner's choice (2026-12-21) is to test offline and then turn it on.
 
-**Turning it on.** Deploy a door image that has `/app/core/bin/charter-core`, add `CHARTER_CORE=shadow` to `door.env`, recreate `charter-door`. The
+**Turning it on.** Deploy a door image that has `/app/core/bin/charter-core` (with `charter-pages`, if it runs: "The pages in Rattle"), add `CHARTER_CORE=shadow` to `door.env`, recreate `charter-door`. The
 first line of `data/core-shadow.jsonl` says `"kind":"start"` with the program's sha256: compare it with `core/bin/built.json`.
 
 **Reading it.** One JSON line for each question, and hourly totals here and in the door's log. Good is only `start`s,
@@ -1760,9 +2006,10 @@ Publish only with the owner's yes, and only after the spec links resolve on GitH
 3. Add the link to the nav of `web/index.html`, after Residents: `<a href="/rattle">What Rattle checks</a>`.
 4. Add the line to `web/llms.txt`, first in the list under "## Rattle": `- Charter's own rules: https://charterhome.dev/rattle lists which
    a Rattle program has checked and which are still TypeScript; the rows are at https://charterhome.dev/v1/rattle-checks.`
-5. Build and deploy the door again for steps 3 and 4.
+5. Build and deploy the door again for steps 3 and 4, and `charter-pages`, if it runs ("The pages in Rattle").
 
-**Taking it down.** Remove the setting and recreate the door (404 at once), then take the link and the line out again.
+**Taking it down.** Remove the setting from `door.env` and recreate the door (`up -d --wait charter-door`). If `charter-pages` runs, it is the one that answers: also set `CHARTER_RATTLE_PAGE` to `'off'` in `deploy/pages/docker-compose.yml`, there and in the repo, and
+`docker compose -f /opt/charter/deploy/pages/docker-compose.yml up -d`. Then `/rattle` is 404: look at it on the live site. Then take the link and the line out again, and deploy both.
 
 ## The shared Rattle base (`rattle/`)
 
@@ -2187,8 +2434,8 @@ know its images.
 1. Drew sets the price and says go. The Rattle branches are merged.
 2. The door, on the box. In `door.env`:
    `CHARTER_LARGE_HOSTS=fe0ace0d617c679f204fe40292b385112f55deb12fc8cd48966ef3be8c3ea03a`. Leave `CHARTER_HOST_DEPOSIT` unset
-   or at least 400000; `CHARTER_PROBE_CAPITAL_CAP` needs 500000 free, and the door's wallet that much USDC. Deploy with
-   `docker compose -f /opt/charter/deploy/door/docker-compose.yml up -d --build charter-door`, then check that hel1 is still
+   or at least 400000; `CHARTER_PROBE_CAPITAL_CAP` needs 500000 free, and the door's wallet that much USDC. Deploy it
+   as in "The pages in Rattle" ("The door alone", or "To update the website" if `charter-pages` is installed), then check that hel1 is still
    in `GET /v1/offers`.
 3. The server: put the merged commit in `/home/charter/src/charter`. As `charter`: `npm ci && npm run build && npm install -g
    --prefix ~/.local .`. As root: the image commands above, both checks included.

@@ -1,0 +1,265 @@
+//! charter-door: the part of the door that is in Rattle. So far that is the website.
+//!
+//!     charter-door pages
+//!
+//! Answers for the files of the built website, for those under `/.well-known/` and for `/v1/rattle-checks`, as the door in TypeScript does
+//! (src/door/server.ts), until it is stopped. It reads the files once, at start (files.rt), and has no key and no data. It writes nothing but the request log. Its settings are variables:
+//!
+//!     CHARTER_PAGES_ADDRESS   where it listens, such as 0.0.0.0:3702
+//!     CHARTER_PAGES_DIR       the folder with the website, web/dist
+//!     CHARTER_RATTLE_PAGE     `on` serves the page /rattle and its rows. Otherwise both are 404
+//!     CHARTER_REQUEST_LOG     `off` for no request log (reqlog.rt)
+//!     CHARTER_PAGES_LOG_DIR   the folder for its two files, `requests-pages.jsonl` and `requests-pages.jsonl.1`. Needed unless the log is off
+//!
+//! It exits with 1 when one is wrong or missing, when the environment has any other name that starts with `CHARTER_`, when a file can't be read, or when it can't
+//! listen, and says which.
+//!
+//!     charter-door pages --test-limits <connections> <requests> <head ms> <idle ms> <taken ms> <least rate> <day ms>
+//!
+//! The same with other limits (`LIMITS`), so that a test need not wait. Each has to be at least as strict as the real one, and the address one of this machine, or it exits with 1.
+//!
+//!     charter-door health <port>
+//!
+//! Exits with 0 if `GET /robots.txt` on that port of 127.0.0.1 gives 200 within 3 seconds, and with 1 if not. So also when every connection is taken.
+//!
+//! It exits with 2 for any other arguments. No contract speaks of any of this.
+
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use std::env;
+use std::net::{SocketAddr, TcpListener};
+use std::sync::Arc;
+
+mod base;
+
+/// The dates of HTTP.
+mod dates;
+
+/// The website, in memory.
+mod files;
+
+/// Which answer a request gets.
+mod pages;
+
+/// The request log.
+mod reqlog;
+
+/// The server.
+mod serving;
+
+/// SHA-1, for the tags of Express.
+mod sha1;
+
+use base::framed::{ERRORS, OUTPUT, write_all};
+use base::http::client::{To, call};
+use reqlog::{Log, Room};
+use serving::{Limits, Site};
+
+const USAGE: &str = "usage: charter-door pages [--test-limits <connections> <requests> <head ms> <idle ms> <taken ms> <least rate> <day ms>] | charter-door health <port>\n";
+
+const ADDRESS: &str = "CHARTER_PAGES_ADDRESS";
+const FOLDER: &str = "CHARTER_PAGES_DIR";
+const RATTLE_PAGE: &str = "CHARTER_RATTLE_PAGE";
+const LOG: &str = "CHARTER_REQUEST_LOG";
+const LOG_FOLDER: &str = "CHARTER_PAGES_LOG_DIR";
+
+/// Every setting. Any other name that starts with `CHARTER_` is refused: it may be one with a slip in it, or that of a key, which has no place here.
+const KNOWN: [&str; 5] = [ADDRESS, FOLDER, RATTLE_PAGE, LOG, LOG_FOLDER];
+
+/// Those of `Limits::usual` of base/http/server.rt. Caddy keeps a connection for 2 minutes, so that it is the one to close. Of an answer the client has to take something every
+/// 30 seconds, and 8 KiB a second on average, with 30 seconds more for pauses.
+const LIMITS: Limits = Limits { connections: 128, requests: 1000, head_ms: 10000, idle_ms: 125000, taken_ms: 30000, least_rate: 8192 };
+
+/// What the request log may take: of memory twice these bytes, since as many may be on their way to the disk, and of the disk twice the file, as src/door/reqlog.ts has it.
+const ROOM: Room = Room { lines: 500, bytes: 262144, file: 5242880, day_ms: 86400000 };
+
+const HEALTH_MS: u64 = 3000;
+
+/// What `--test-limits` gives.
+#[derive(Clone, Copy)]
+struct Tested {
+    limits: Limits,
+    day_ms: u64,
+}
+
+#[derive(Drop)]
+enum Command {
+    /// With limits for a test, or without.
+    Pages(Option<Tested>),
+    Health(u16),
+}
+
+/// None if the arguments are not those of a command. The program's own name is the first.
+fn read_arguments() -> Option<Command> {
+    let mut arguments = env::args();
+    let _ = arguments.next_bytes()?;
+    let name = arguments.next_bytes()?;
+    let command = if name == b"pages" {
+        match arguments.next_bytes() {
+            None => Command::Pages(None),
+            Some(option) if option == b"--test-limits" => {
+                let connections = number(arguments.next_bytes()?)?;
+                let requests = number(arguments.next_bytes()?)?;
+                let head_ms = number(arguments.next_bytes()?)?;
+                let idle_ms = number(arguments.next_bytes()?)?;
+                let taken_ms = number(arguments.next_bytes()?)?;
+                let least_rate = number(arguments.next_bytes()?)?;
+                let day_ms = number(arguments.next_bytes()?)?;
+                let limits = Limits { connections: usize::try_from(connections).ok()?, requests, head_ms, idle_ms, taken_ms, least_rate };
+                Command::Pages(Some(Tested { limits, day_ms }))
+            }
+            Some(_) => return None,
+        }
+    } else if name == b"health" {
+        let Ok(port) = str::from_utf8(arguments.next_bytes()?) else { return None; };
+        Command::Health(port.parse::<u16>().ok()?)
+    } else {
+        return None;
+    };
+    if arguments.next_bytes().is_some() { None } else { Some(command) }
+}
+
+fn number(argument: &[u8]) -> Option<u64> {
+    str::from_utf8(argument).ok()?.parse::<u64>().ok()
+}
+
+/// Whether none of these lets a client have more than the real ones do.
+fn is_as_strict(tested: Tested) -> bool {
+    let it = tested.limits;
+    tested.day_ms <= ROOM.day_ms
+        && it.connections <= LIMITS.connections
+        && it.requests <= LIMITS.requests
+        && it.head_ms <= LIMITS.head_ms
+        && it.idle_ms <= LIMITS.idle_ms
+        && it.taken_ms <= LIMITS.taken_ms
+        && it.least_rate >= LIMITS.least_rate
+}
+
+/// The variables, with U+FFFD for what is not UTF-8.
+fn variables() -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (name, value) in env::vars_os() {
+        out.push((name.to_string_lossy().into_owned(), value.to_string_lossy().into_owned()));
+    }
+    out
+}
+
+/// The error names a variable that has no place here, and never says what is in it.
+fn look_over(env: &[(String, String)]) -> Result<(), String> {
+    for (name, _) in env {
+        if name.starts_with("CHARTER_") && !is_known(name.as_str()) {
+            return Err(said(name.as_str(), " is not a setting of charter-door pages"));
+        }
+    }
+    Ok(())
+}
+
+fn is_known(name: &str) -> bool {
+    for known in KNOWN {
+        if name == known {
+            return true;
+        }
+    }
+    false
+}
+
+/// What a variable says, without the space around it. None if that is nothing.
+fn value<'a>(env: &'a [(String, String)], wanted: &str) -> Option<&'a str> {
+    for (name, text) in env {
+        if name.as_str() == wanted {
+            let text = text.as_str().trim_ascii();
+            return if text.len() > 0 { Some(text) } else { None };
+        }
+    }
+    None
+}
+
+fn needed<'a>(env: &'a [(String, String)], name: &str) -> Result<&'a str, String> {
+    match value(env, name) {
+        Some(text) => Ok(text),
+        None => Err(said(name, " is not set")),
+    }
+}
+
+fn said(name: &str, what: &str) -> String {
+    let mut out = name.to_string();
+    out.push_str(what);
+    out
+}
+
+/// Serves until it is stopped. It returns only when it can't, with why.
+#[unconfined]
+fn serve_pages(tested: Option<Tested>) -> String {
+    let Tested { limits, day_ms } = match tested {
+        Some(it) if is_as_strict(it) => it,
+        Some(_) => return "--test-limits: one lets a client have more than the real one".to_string(),
+        None => Tested { limits: LIMITS, day_ms: ROOM.day_ms },
+    };
+    match start(tested.is_some(), day_ms) {
+        Ok((site, listener)) => {
+            serving::serve(listener, Arc::new(site), limits);
+            "can't serve".to_string()
+        }
+        Err(why) => why,
+    }
+}
+
+#[unconfined]
+fn start(is_test: bool, day_ms: u64) -> Result<(Site, TcpListener), String> {
+    let env = variables();
+    let env = env.as_slice();
+    look_over(env)?;
+    let Ok(address) = needed(env, ADDRESS)?.parse::<SocketAddr>() else {
+        return Err(said(ADDRESS, " must be an IP address and a port, such as 0.0.0.0:3702"));
+    };
+    if is_test && !address.ip().is_loopback() {
+        return Err(said(ADDRESS, " must be one of this machine with --test-limits"));
+    }
+    let files = match files::load(needed(env, FOLDER)?) {
+        Ok(it) => it,
+        Err(why) => return Err(said(FOLDER, why.as_str())),
+    };
+    let count = files.count();
+    let log = if value(env, LOG) == Some("off") { None } else { Some(Log::new(needed(env, LOG_FOLDER)?, Room { day_ms, ..ROOM })) };
+    let site = Site { files, rattle_page: value(env, RATTLE_PAGE) == Some("on"), log };
+    let Ok(listener) = TcpListener::bind(address) else { return Err(said(ADDRESS, ": can't listen there")); };
+    if !serving::bound(&listener) {
+        return Err("can't bound the buffers of its connections".to_string());
+    }
+    let mut line = "charter-door pages: ".to_string();
+    line.push_str(count.to_string().as_str());
+    line.push_str(" files, listening on port ");
+    line.push_str(address.port().to_string().as_str());
+    line.push('\n');
+    // Whether anybody reads it does not matter.
+    let _ = write_all(OUTPUT, line.as_bytes());
+    Ok((site, listener))
+}
+
+#[unconfined]
+fn is_healthy(port: u16) -> bool {
+    let mut at = "127.0.0.1:".to_string();
+    at.push_str(port.to_string().as_str());
+    match call(To::Tcp(at.as_str()), at.as_str(), "GET", "/robots.txt", &[], b"", HEALTH_MS, files::LONGEST) {
+        Ok(answer) => answer.status == 200,
+        Err(_) => false,
+    }
+}
+
+#[unconfined]
+fn main() -> u8 {
+    match read_arguments() {
+        Some(Command::Pages(tested)) => {
+            let mut line = said("charter-door: ", serve_pages(tested).as_str());
+            line.push('\n');
+            let _ = write_all(ERRORS, line.as_bytes());
+            1
+        }
+        Some(Command::Health(port)) => if is_healthy(port) { 0 } else { 1 },
+        None => {
+            let _ = write_all(ERRORS, USAGE.as_bytes());
+            2
+        }
+    }
+}

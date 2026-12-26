@@ -112,7 +112,7 @@ finish() { while [ "$running" -gt 0 ]; do wait -n; running=$((running - 1)); don
 goals() { echo "error: \`$1\` has goals that its tactic doesn't prove"; }
 
 programs=()
-for program in check serve host; do
+for program in check serve host door; do
   if [ -d "$program" ]; then programs+=("$program"); fi
 done
 for program in "${programs[@]}"; do as_many twice "$program"; done
@@ -160,6 +160,8 @@ as_many refused a-handler-that-may-panic serve "$may_panic" src/main.rt 'body: O
 # SHA-256 and Keccak promise only that they never panic: one word more than there is room for, or than the block has.
 as_many refused past-the-words check "$(goals base-sha256-compress)" src/base/sha256.rt 'while i < 48 {' 'while i < 49 {'
 as_many refused past-the-block check "$(goals base-keccak-absorb)" src/base/keccak.rt 'while i < 17 {' 'while i < 18 {'
+# The same for SHA-1, which only `door` has.
+as_many refused past-the-rounds door "$(goals sha1-compress)" src/sha1.rt 'while i < 80 {' 'while i < 81 {'
 # Paid time, which `host` has from core/. core/build.sh has more of these: this one shows that the contract came along.
 as_many refused credits-half-the-time host "$(goals paid-decide)" src/paid.rt 'Credited::Until(from + add)' 'Credited::Until(from + add / 2)'
 # What a voucher pays: more than one price, more than its channel holds, and a new total that nobody signed.
@@ -180,7 +182,7 @@ mkdir bin
 hashes=
 for program in "${programs[@]}"; do
   name=base-$program
-  [ "$program" != host ] || name=charter-host
+  case $program in host | door) name=charter-$program ;; esac
   install -m 755 "$work/$program/program" "bin/$name"
   hashes+="${hashes:+, }\"$name\": \"$(sha256sum "bin/$name" | cut -d' ' -f1)\""
 done

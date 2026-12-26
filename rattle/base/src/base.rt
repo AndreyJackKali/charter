@@ -9,6 +9,9 @@ pub mod door_message;
 /// Questions on standard input, and answers on standard output.
 pub mod framed;
 
+/// HMAC-SHA256, a digest under a key.
+pub mod hmac;
+
 /// HTTP/1.1: the heads and bodies of its messages, a server, and a client.
 pub mod http;
 

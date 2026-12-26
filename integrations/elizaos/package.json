@@ -1,0 +1,66 @@
+{
+  "agentConfig": {
+    "pluginParameters": {
+      "CHARTER_MAX_SPEND_PER_ACTION_USDC": {
+        "description": "Most USDC one paid action (rent or one-hour extend) may cost. Unset or unreadable refuses paid actions.",
+        "required": true,
+        "sensitive": false,
+        "type": "number"
+      },
+      "CHARTER_MAX_SPEND_PER_DAY_USDC": {
+        "description": "Most USDC the agent may spend on Charter per UTC day. Unset or unreadable refuses paid actions.",
+        "required": true,
+        "sensitive": false,
+        "type": "number"
+      },
+      "CHARTER_MCP_KEY_FILE": {
+        "description": "Path to charter-mcp's wallet key file. Defaults to ~/.charter/mcp.key, made on first run.",
+        "required": false,
+        "sensitive": false,
+        "type": "string"
+      },
+      "CHARTER_SSH_PUBLIC_KEY_FILE": {
+        "description": "Path to the SSH public key file (.pub) put on a rented home. Required for the rent action.",
+        "required": false,
+        "sensitive": false,
+        "type": "string"
+      }
+    },
+    "pluginType": "elizaos:plugin:1.0.0"
+  },
+  "dependencies": {
+    "@elizaos/core": "2.0.5"
+  },
+  "description": "elizaOS plugin that reads Charter home offers, rents a home, and extends it by one hour, paying in USDC on Base through charter-mcp within spend caps from the agent's settings.",
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    ".": {
+      "default": "./dist/index.js",
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "license": "MIT",
+  "main": "./dist/index.js",
+  "name": "@charter/plugin-elizaos",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test --import tsx src/__tests__/charter.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "type": "module",
+  "types": "./dist/index.d.ts",
+  "version": "0.1.0"
+}

@@ -1,0 +1,104 @@
+//! SHA-1 (FIPS 180-4), and the tag that Express makes with it from a body. **It is no protection of anything**: whoever wants two bodies with one digest can
+//! make them. Here it only has to be what Express gives.
+//!
+//! No contract says that the digest is right: src/rattle-door/pages.test.ts compares the tags with those of Express.
+
+use crate::base::base64;
+use crate::base::json::hex_digit;
+
+const START: [u32; 5] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0];
+
+/// `W/"<length in hex>-<the first 27 digits of the digest in base64>"`, as the package `etag` writes it for Express.
+pub fn tag(body: &[u8]) -> String {
+    let mut out = "W/\"".to_string();
+    push_hex(body.len() as u64, &mut out);
+    out.push('-');
+    // The 28th digit is the padding.
+    let digest = base64::encode(&sha1(body));
+    out.push_str(digest.as_str().trim_end_matches('='));
+    out.push('"');
+    out
+}
+
+/// Adds a number in hex, in lower case and with no zero before it.
+pub fn push_hex(n: u64, out: &mut String) {
+    // The last digit first.
+    let mut digits: Vec<u8> = Vec::new();
+    let mut rest = n;
+    loop {
+        digits.push(hex_digit((rest % 16) as u8));
+        rest /= 16;
+        if rest == 0 {
+            break;
+        }
+    }
+    while let Some(digit) = digits.pop() {
+        out.push(digit as char);
+    }
+}
+
+fn sha1(bytes: &[u8]) -> [u8; 20] {
+    let mut state = START;
+    let mut rest = bytes;
+    while let Some((block, after)) = rest.split_first_chunk::<64>() {
+        state = compress(state, block);
+        rest = after;
+    }
+    // What is left, a one bit, zeros, and the length in bits, which ends a block.
+    let mut last: Vec<u8> = Vec::new();
+    last.extend_from_slice(rest);
+    last.push(0x80);
+    while last.len() % 64 != 56 {
+        last.push(0);
+    }
+    last.extend_from_slice(&(bytes.len() as u64).wrapping_mul(8).to_be_bytes());
+    let mut rest = last.as_slice();
+    while let Some((block, after)) = rest.split_first_chunk::<64>() {
+        state = compress(state, block);
+        rest = after;
+    }
+    let [a, b, c, d, e] = state;
+    let [a0, a1, a2, a3] = a.to_be_bytes();
+    let [b0, b1, b2, b3] = b.to_be_bytes();
+    let [c0, c1, c2, c3] = c.to_be_bytes();
+    let [d0, d1, d2, d3] = d.to_be_bytes();
+    let [e0, e1, e2, e3] = e.to_be_bytes();
+    [a0, a1, a2, a3, b0, b1, b2, b3, c0, c1, c2, c3, d0, d1, d2, d3, e0, e1, e2, e3]
+}
+
+/// The state after one more block.
+fn compress(state: [u32; 5], block: &[u8; 64]) -> [u32; 5] {
+    let mut words = [0; 80];
+    let mut i = 0;
+    while i < 16 {
+        words[i] = u32::from_be_bytes([block[4 * i], block[4 * i + 1], block[4 * i + 2], block[4 * i + 3]]);
+        i += 1;
+    }
+    let mut i = 0;
+    while i < 64 {
+        words[i + 16] = (words[i + 13] ^ words[i + 8] ^ words[i + 2] ^ words[i]).rotate_left(1);
+        i += 1;
+    }
+    let [mut a, mut b, mut c, mut d, mut e] = state;
+    let mut i = 0;
+    while i < 80 {
+        let (mixed, round) = if i < 20 {
+            ((b & c) | (!b & d), 0x5a827999)
+        } else if i < 40 {
+            (b ^ c ^ d, 0x6ed9eba1)
+        } else if i < 60 {
+            ((b & c) | (b & d) | (c & d), 0x8f1bbcdc)
+        } else {
+            (b ^ c ^ d, 0xca62c1d6)
+        };
+        let next = a.rotate_left(5).wrapping_add(mixed).wrapping_add(e).wrapping_add(round).wrapping_add(words[i]);
+        e = d;
+        d = c;
+        c = b.rotate_left(30);
+        b = a;
+        a = next;
+        i += 1;
+    }
+    let [a0, b0, c0, d0, e0] = state;
+    [a0.wrapping_add(a), b0.wrapping_add(b), c0.wrapping_add(c), d0.wrapping_add(d), e0.wrapping_add(e)]
+}

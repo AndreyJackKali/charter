@@ -245,7 +245,8 @@ fn read_head(stream: &TcpStream, buffer: &mut Vec<u8>, until: Instant) -> Result
     judged(take_head(stream, buffer, LONGEST, until)?.as_slice())
 }
 
-fn judged(head: &[u8]) -> Result<Request, Bad> {
+/// The request that a whole head is, if it names one host.
+pub fn judged(head: &[u8]) -> Result<Request, Bad> {
     let Ok(request) = read_request(head) else { return Err(Bad::Request); };
     if !has_host(&request) {
         return Err(Bad::Request);

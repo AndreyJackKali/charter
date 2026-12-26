@@ -20,7 +20,7 @@ pub mod relay;
 pub mod server;
 
 /// A socket whose every wait has an end, for the server and the client.
-mod socket;
+pub mod socket;
 
 /// Values of headers with bytes from 0x80 up, for a server that passes them on.
 pub mod wide;

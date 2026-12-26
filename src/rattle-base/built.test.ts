@@ -18,6 +18,7 @@ test('the committed Rattle programs were built from the committed source (else r
   const paid = ['src/rules/paid.rt', 'specs/Paid.antt'].map((f) => readFileSync(join(rattle, '../core', f)));
   assert.equal(built.paid, sha256(Buffer.concat(paid)));
   const programs = readdirSync(join(rattle, 'bin')).filter((f) => f !== 'built.json');
+  assert.deepEqual(programs.sort(), ['base-check', 'base-serve', 'charter-door', 'charter-host']);
   assert.deepEqual(built.program, Object.fromEntries(programs.map((p) => [p, sha256(readFileSync(join(rattle, 'bin', p)))])));
   const script = readFileSync(join(rattle, 'build.sh'), 'utf8');
   assert.ok(script.includes(`RATTLE=${built.rattle}\n`) && script.includes(`COMPILER=${built.compiler}\n`));

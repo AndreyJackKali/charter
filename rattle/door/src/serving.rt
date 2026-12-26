@@ -1,0 +1,424 @@
+//! The server of the pages. It stands behind Caddy: a thread for each connection, and requests one after another on it.
+//!
+//! It is not `serve` of base/http/server.rt, for three things. That one writes `Content-Length: 0` with a 304, and a cache may take that for the length of the page
+//! that it has. It refuses a head with a byte over 0x7e in a value, which browsers do send, and it has one limit of time for a whole answer, while a visitor with a slow line may
+//! need longer for a script. The rest is as there, and made of the same parts.
+//!
+//! Nobody here has a use for a body, so none is read: the answer is sent, and the connection closes. No contract speaks of any of this.
+
+use std::mem;
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::os::fd::{AsFd, AsRawFd};
+use std::os::linux;
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::AtomicUsize;
+use std::thread::{self, Builder};
+use std::time::{Duration, Instant};
+
+use crate::base::http::body::{Length, length_of};
+use crate::base::http::head::{LONGEST, Request, write_response};
+use crate::base::http::relay::{self, Waits};
+use crate::base::http::server::{Place, STACK, judged, says};
+use crate::base::http::socket::{Stop, after, head_end, read_some};
+use crate::base::http::wide::{Values, narrow};
+use crate::files::Files;
+use crate::pages::{self, Answer, Body};
+use crate::reqlog::{self, Log};
+
+/// How long the thread that accepts waits after `accept` failed.
+const PAUSE_MS: u64 = 100;
+/// What one read may add to what came.
+const READ: usize = 8192;
+/// For what an answer has that is no file: its head, and a body of its own. One with more is sent in parts of this length.
+const SAID: usize = 20480;
+/// How long, and for how many bytes, a client may go on after its last answer.
+const LINGER_MS: u64 = 1000;
+const LINGER: usize = 1048576;
+/// Between two looks at whether a client took the rest.
+const TAKEN_MS: u64 = 20;
+
+/// How much Linux may keep of what is sent and was not taken, and of what came and was not read, for one connection. It takes twice as much, for its own use. **Without this it keeps
+/// up to 4 MiB of an answer**, which counts as memory of the container: 128 clients who do not read the largest script would take 75 MiB.
+const KEPT_TO_SEND: i32 = 65536;
+const KEPT_TO_READ: i32 = 32768;
+
+/// What clients may take. main.rt has the numbers.
+#[derive(Clone, Copy)]
+pub struct Limits {
+    /// Connections at once.
+    pub connections: usize,
+    /// Requests on one of them.
+    pub requests: u64,
+    /// For the head of a request.
+    pub head_ms: u64,
+    /// Between two requests.
+    pub idle_ms: u64,
+    /// For a client to take any of the answer that waits for it.
+    pub taken_ms: u64,
+    /// How many bytes a second it has to take on average, beyond `taken_ms`.
+    pub least_rate: u64,
+}
+
+impl Limits {
+    /// Only `give` is used, which has no use for the first two.
+    fn waits(self) -> Waits {
+        Waits { answer_ms: self.taken_ms, request_ms: self.taken_ms, taken_ms: self.taken_ms, least_rate: self.least_rate, still_ms: 1000 }
+    }
+}
+
+/// What there is to serve.
+#[derive(Drop)]
+pub struct Site {
+    pub files: Files,
+    /// Whether the page /rattle and its rows are public.
+    pub rattle_page: bool,
+    /// None if nothing is logged.
+    pub log: Option<Log>,
+}
+
+/// The memory of one connection. All of it is made at the start, and used again by the next one. **Nothing else outlives the moment in which a head is taken apart**: the allocator has
+/// other pages for each size and each thread, of up to 2 MiB that Linux gives as a whole, so buffers that grew with each connection took more than 100 MB for 128 of them.
+#[derive(Drop)]
+struct Buffers {
+    /// What came and was not answered yet.
+    came: Vec<u8>,
+    /// For what is left of that once its first request was answered.
+    rest: Vec<u8>,
+    /// The head of an answer, and its body if that is no file, or a part of that. It never grows.
+    text: Vec<u8>,
+}
+
+impl Buffers {
+    /// None if there is no memory.
+    fn new() -> Option<Buffers> {
+        let mut it = Buffers { came: Vec::new(), rest: Vec::new(), text: Vec::new() };
+        it.came.try_reserve_exact(LONGEST + READ).ok()?;
+        it.rest.try_reserve_exact(LONGEST + READ).ok()?;
+        it.text.try_reserve_exact(SAID).ok()?;
+        Some(it)
+    }
+
+    fn clear(&mut self) {
+        self.came.clear();
+        self.rest.clear();
+        self.text.clear();
+    }
+}
+
+/// Bounds what Linux keeps for the connections that this will accept: they have it from here. False if it would not.
+#[unconfined]
+pub fn bound(listener: &TcpListener) -> bool {
+    let descriptor = listener.as_fd().as_raw_fd().cast_unsigned();
+    // SOL_SOCKET with SO_SNDBUF and SO_RCVBUF.
+    linux::setsockopt_sndbuf(descriptor, 1, 7, Some(&KEPT_TO_SEND.to_ne_bytes()), 4) == 0 && linux::setsockopt_rcvbuf(descriptor, 1, 8, Some(&KEPT_TO_READ.to_ne_bytes()), 4) == 0
+}
+
+/// Answers until it is stopped. It returns only if it can't start.
+///
+/// **A connection for which there is no place is closed without a word.** Caddy gives a 503 to the visitor, but asks the other door when it gets no answer.
+#[unconfined]
+pub fn serve(listener: TcpListener, site: Arc<Site>, limits: Limits) {
+    // The thread that writes the log. It ends at once if there is none.
+    let logged = site.clone();
+    if Builder::new().stack_size(STACK).spawn(move || if let Some(log) = &logged.log { log.write_all() }).is_err() {
+        return;
+    }
+    let mut made: Vec<Buffers> = Vec::new();
+    for _ in 0..limits.connections {
+        let Some(it) = Buffers::new() else { return; };
+        made.push(it);
+    }
+    let free = Arc::new(Mutex::new(made));
+    let reading = Arc::new(Mutex::new(()));
+    let open = Arc::new(AtomicUsize::new(0));
+    loop {
+        let Ok((stream, peer)) = listener.accept() else {
+            let _ = thread::try_sleep(Duration::from_millis(PAUSE_MS));
+            continue;
+        };
+        let Some(place) = Place::take(&open, limits.connections) else { continue; };
+        let (site, free, reading) = (site.clone(), free.clone(), reading.clone());
+        // One that is refused a thread is dropped, and its place is free again.
+        let _ = Builder::new().stack_size(STACK).spawn(move || {
+            // There is one for each place, and it is back before the place is free.
+            let taken = free.lock().pop();
+            let Some(mut buffers) = taken else { return; };
+            let it = Connection { site: &site, stream: &stream, peer, limits, reading: &reading };
+            if it.converse(&mut buffers) { wait_until_taken(&stream, limits.taken_ms) } else { forget(&stream) }
+            drop(stream);
+            buffers.clear();
+            free.lock().push(buffers);
+            drop(place);
+        });
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Connection<'a> {
+    site: &'a Site,
+    stream: &'a TcpStream,
+    peer: SocketAddr,
+    limits: Limits,
+    /// Held while a head is taken apart or logged, and never while a client is waited for. A head of many small headers takes some megabytes for that moment. There is one CPU anyway.
+    reading: &'a Mutex<()>,
+}
+
+impl Connection<'_> {
+    /// Answers the requests of one connection. False if its client did not take an answer.
+    #[unconfined]
+    fn converse(self, buffers: &mut Buffers) -> bool {
+        let Connection { site, stream, peer, limits, reading } = self;
+        if stream.set_nodelay(true).is_err() {
+            return true;
+        }
+        let mut left = limits.requests;
+        loop {
+            let end = match head_in(stream, &mut buffers.came, limits.head_ms) {
+                Ok(end) => end,
+                Err(Stop::Endless) => 0,
+                // It left, or was too slow.
+                Err(_) => return true,
+            };
+            let Some((head, rest)) = buffers.came.as_slice().split_at_checked(end) else { return true; };
+            left = left.saturating_sub(1);
+            let Ok(begun) = Instant::try_now() else { return true; };
+            let mut started: Option<u64> = None;
+            let mut sent: usize = 0;
+            // **An answer may be longer than `text`**: a redirect has the target twice, escaped, up to six times as long. So it goes out in parts, and is made anew for each, since nothing
+            // else of it may stay. It is the same each time, as it comes of the head and the files alone.
+            let seen = loop {
+                let held = reading.lock();
+                let seen = seen(site, head, left == 0, sent, &mut buffers.text);
+                std::alloc::release_kept();
+                drop(held);
+                if sent == 0 {
+                    started = seen.started;
+                }
+                sent = sent.saturating_add(buffers.text.len());
+                let is_last = sent >= seen.length || buffers.text.len() == 0;
+                if !relay::give(stream, buffers.text.as_slice(), if is_last { seen.body } else { &[] }, limits.waits(), &|| true) {
+                    return false;
+                }
+                if is_last {
+                    break seen;
+                }
+                if is_late(begun, sent, limits) {
+                    return false;
+                }
+            };
+            if let (Some(log), Some(started)) = (&site.log, started) {
+                // Taken apart again, since nothing of it was kept.
+                let held = reading.lock();
+                note(log, head, seen.status, started, peer);
+                std::alloc::release_kept();
+                drop(held);
+            }
+            if seen.closes {
+                linger(stream, &mut buffers.came);
+                return true;
+            }
+            buffers.rest.clear();
+            buffers.rest.extend_from_slice(rest);
+            mem::swap(&mut buffers.came, &mut buffers.rest);
+            // The end of an answer may be with Linux still. Whoever does not take that is not only idle.
+            let first = if limits.taken_ms < limits.idle_ms { limits.taken_ms } else { limits.idle_ms };
+            if !relay::waits_for_next(stream, &mut buffers.came, first) {
+                if has_untaken(stream) {
+                    return true;
+                }
+                if !relay::waits_for_next(stream, &mut buffers.came, limits.idle_ms.saturating_sub(first)) {
+                    return true;
+                }
+            }
+        }
+    }
+}
+
+/// Whether a client who has taken so many bytes of an answer is slower than it may be. `give` sees that within one part.
+#[unconfined]
+fn is_late(begun: Instant, taken: usize, limits: Limits) -> bool {
+    let Ok(now) = Instant::try_now() else { return true; };
+    let earned = (taken as u64).saturating_mul(1000).checked_div(limits.least_rate).unwrap_or(u64::MAX);
+    now.saturating_duration_since(begun).as_millis() > limits.taken_ms.saturating_add(earned) as u128
+}
+
+/// Reads until a head is whole, and gives where it ends. `take_head` of rattle/base, but that it leaves the head where it is.
+#[unconfined]
+fn head_in(stream: &TcpStream, came: &mut Vec<u8>, ms: u64) -> Result<usize, Stop> {
+    let until = after(ms)?;
+    loop {
+        if let Some(end) = head_end(came.as_slice()) {
+            return Ok(end);
+        }
+        if came.len() >= LONGEST {
+            return Err(Stop::Endless);
+        }
+        read_some(stream, came, until)?;
+    }
+}
+
+/// What is known of a request once its head was taken apart. None of it is on the heap.
+#[derive(Clone, Copy)]
+struct Seen<'a> {
+    status: u16,
+    /// How many bytes of the answer are no file. `text` has some of them.
+    length: usize,
+    /// What is to be sent after them.
+    body: &'a [u8],
+    /// Whether the connection ends with the answer.
+    closes: bool,
+    /// When its head was there, if it is to be logged.
+    started: Option<u64>,
+}
+
+/// Takes a head apart, and writes what its answer has from its byte `from` on to `text`, as much as there is room for, without the file.
+#[unconfined]
+fn seen<'a>(site: &'a Site, head: &[u8], is_last: bool, from: usize, text: &mut Vec<u8>) -> Seen<'a> {
+    let Some((request, _)) = request_of(head) else { return refused(false, from, text); };
+    let is_head = request.method.as_str() == "HEAD";
+    let has_body = match length_of(request.headers.as_slice(), usize::MAX) {
+        Ok(length) => !matches!(length, Length::None | Length::Fixed(0)),
+        Err(_) => return refused(is_head, from, text),
+    };
+    let started = if site.log.is_some() { reqlog::now() } else { None };
+    let answer = pages::answer(&site.files, site.rattle_page, &request);
+    let closes = has_body || is_last || request.is_old || says(request.headers.as_slice(), b"connection", b"close");
+    match write(&answer, is_head, closes, from, text) {
+        Some((length, body)) => Seen { status: answer.status, length, body, closes, started },
+        None => {
+            let length = write(&Answer::error(500, "internal"), is_head, true, from, text).map_or(0, |(length, _)| length);
+            Seen { status: 500, length, body: &[], closes: true, started }
+        }
+    }
+}
+
+/// It gets no line in the log, as Node gives such a request to nobody.
+fn refused(is_head: bool, from: usize, text: &mut Vec<u8>) -> Seen<'static> {
+    let length = write(&Answer::error(400, "bad_request"), is_head, true, from, text).map_or(0, |(length, _)| length);
+    Seen { status: 400, length, body: &[], closes: true, started: None }
+}
+
+/// The request that a whole head is, and its values with bytes from 0x80 up.
+fn request_of(head: &[u8]) -> Option<(Request, Values)> {
+    let (head, values) = narrow(head);
+    match judged(head.as_slice()) {
+        Ok(request) => Some((request, values)),
+        Err(_) => None,
+    }
+}
+
+/// Logs a request that was answered.
+#[unconfined]
+fn note(log: &Log, head: &[u8], status: u16, started: u64, peer: SocketAddr) {
+    let (Some((request, values)), Some(ended)) = (request_of(head), reqlog::now()) else { return; };
+    let part = reqlog::part_of(&request, &values);
+    // Without a proxy in front it is the address of the connection, as with the other door.
+    let visitor = match reqlog::address_of(&part) {
+        Some(address) => log.visitor(address, ended),
+        None => log.visitor(peer.ip().to_string().as_str(), ended),
+    };
+    let visitor = match &visitor {
+        Some(code) => Some(code.as_str()),
+        None => None,
+    };
+    log.add(&reqlog::entry(&part, status, started, ended, visitor));
+}
+
+// ---- The end of a connection
+//
+// Linux goes on with what was not taken when a connection is closed, for minutes, and it counts as memory of the container. So a client who opens one after another and reads
+// nothing would fill it, though none has a place any more. Here a place is free only when nothing is left.
+
+/// Waits until the client took all that was sent, for so long. What is left then is forgotten.
+#[unconfined]
+fn wait_until_taken(stream: &TcpStream, ms: u64) {
+    let mut left = ms;
+    while has_untaken(stream) {
+        if left == 0 {
+            forget(stream);
+            return;
+        }
+        let _ = thread::try_sleep(Duration::from_millis(TAKEN_MS));
+        left = left.saturating_sub(TAKEN_MS);
+    }
+}
+
+/// Whether the client is there and Linux still has something for it.
+#[unconfined]
+fn has_untaken(stream: &TcpStream) -> bool {
+    // TCP_INFO: the state, where 7 is TCP_CLOSE, which it has after the client reset it; how many segments nobody has acknowledged; and how many bytes were not sent.
+    let mut about = [0u8; 512];
+    let mut size = 512u32.to_ne_bytes();
+    if linux::getsockopt_tcp_info(stream.as_fd().as_raw_fd().cast_unsigned(), 6, 11, &mut about, &mut size) != 0 {
+        return false;
+    }
+    about[0] != 7 && (about[24..28] != [0; 4] || about[144..148] != [0; 4])
+}
+
+/// Has the connection reset when it is closed, and what Linux has for it dropped: SO_LINGER, on, with no time.
+#[unconfined]
+fn forget(stream: &TcpStream) {
+    let _ = linux::setsockopt_linger(stream.as_fd().as_raw_fd().cast_unsigned(), 1, 13, &[1, 0, 0, 0, 0, 0, 0, 0], 8);
+}
+
+/// Gives the client a while to read the last answer, which was sent. `linger` of rattle/base, with a buffer that is there.
+#[unconfined]
+fn linger(stream: &TcpStream, waste: &mut Vec<u8>) {
+    if stream.shutdown(Shutdown::Write).is_err() {
+        return;
+    }
+    let Ok(until) = after(LINGER_MS) else { return; };
+    let mut left = LINGER;
+    loop {
+        waste.clear();
+        if read_some(stream, waste, until).is_err() || waste.len() >= left {
+            return;
+        }
+        left = left.saturating_sub(waste.len());
+    }
+}
+
+/// Writes the head of an answer, and its body too if that is its own, over what is in `text`: from the byte `from` on, and as much as there is room for. Gives how many bytes the two have,
+/// and the file that is to be sent after them. None if the head can't be written.
+fn write<'a>(answer: &Answer<'a>, is_head: bool, closes: bool, from: usize, text: &mut Vec<u8>) -> Option<(usize, &'a [u8])> {
+    let head = head_of(answer, closes)?;
+    let (own, file): (&[u8], &'a [u8]) = match &answer.body {
+        _ if is_head => (&[], &[]),
+        Body::Shared(file) => (&[], *file),
+        Body::Own(it) => (it.as_slice(), &[]),
+    };
+    text.clear();
+    add_from(head.as_slice(), from, text);
+    add_from(own, from.saturating_sub(head.len()), text);
+    Some((head.len().saturating_add(own.len()), file))
+}
+
+/// Adds the bytes from `from` on, as many as fit without more memory.
+fn add_from(bytes: &[u8], from: usize, text: &mut Vec<u8>) {
+    let Some((_, rest)) = bytes.split_at_checked(from) else { return; };
+    let room = text.capacity().saturating_sub(text.len());
+    text.extend_from_slice(match rest.split_at_checked(room) {
+        Some((some, _)) => some,
+        None => rest,
+    });
+}
+
+/// The head of an answer. None if `write_response` refuses its status or a header. With a 204 or a 304 it says no length, since they have no body, and in a 304 it would be taken for
+/// that of the page.
+fn head_of(answer: &Answer, closes: bool) -> Option<Vec<u8>> {
+    let mut headers: Vec<(&str, &str)> = Vec::new();
+    for (name, value) in &answer.headers {
+        headers.push((name.as_str(), value.as_str()));
+    }
+    if closes {
+        headers.push(("Connection", "close"));
+    }
+    let head = write_response(answer.status, headers.as_slice(), answer.body.bytes().len())?;
+    if answer.status != 204 && answer.status != 304 {
+        return Some(head);
+    }
+    let mut out: Vec<u8> = Vec::new();
+    out.extend_from_slice(head.as_slice().strip_suffix(b"Content-Length: 0\r\n\r\n")?);
+    out.extend_from_slice(b"\r\n");
+    Some(out)
+}

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { doorAuthMessage } from '../door-auth.js';
 import { coreRunsHere, seeded } from '../door/test-core.js';
 import { ask } from './check.js';
@@ -37,6 +37,43 @@ test('20,000 random inputs of 0 to 300 bytes match node:crypto', { skip }, async
   const inputs = Array.from({ length: 20_000 }, (_, i) => Buffer.from(Array.from({ length: i <= 300 ? i : below(301) }, () => below(256))));
   const got = await digests(inputs);
   inputs.forEach((bytes, i) => assert.equal(got[i], sha256(bytes), `input ${i}: ${bytes.toString('hex')}`));
+});
+
+/** The HMAC-SHA256 that Rattle gives for each key and message, in hex, or the name of its refusal after a `!`. */
+async function macs(asked: Array<[key: Uint8Array, message: Uint8Array]>): Promise<string[]> {
+  const answers = await ask(asked.map((both) => ({ op: 'h', bytes: Buffer.from(JSON.stringify(both.map((it) => Buffer.from(it).toString('hex')))) })));
+  return answers.map((a) => (a.ok ? '' : '!') + a.bytes.toString());
+}
+
+test('HMAC-SHA256: the cases of RFC 4231', { skip }, async () => {
+  const cases: Array<[key: Buffer, message: Buffer, mac: string]> = [
+    [Buffer.alloc(20, 0x0b), Buffer.from('Hi There'), 'b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7'],
+    [Buffer.from('Jefe'), Buffer.from('what do ya want for nothing?'), '5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843'],
+    [Buffer.alloc(20, 0xaa), Buffer.alloc(50, 0xdd), '773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe'],
+    [Buffer.from(Array.from({ length: 25 }, (_, i) => i + 1)), Buffer.alloc(50, 0xcd), '82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b'],
+    // Of this one the RFC gives the first 16 bytes.
+    [Buffer.alloc(20, 0x0c), Buffer.from('Test With Truncation'), 'a3b6167473100ee06e0c796c2955552b'],
+    [Buffer.alloc(131, 0xaa), Buffer.from('Test Using Larger Than Block-Size Key - Hash Key First'), '60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54'],
+    [Buffer.alloc(131, 0xaa), Buffer.from('This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm.'), '9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2'],
+  ];
+  const got = await macs(cases.map(([key, message]) => [key, message]));
+  assert.deepEqual(got.map((mac, i) => mac.slice(0, cases[i]![2].length)), cases.map(([, , mac]) => mac));
+  assert.ok(got.every((mac) => /^[0-9a-f]{64}$/.test(mac)));
+});
+
+test('HMAC-SHA256: 5,000 random ones match node:crypto', { skip }, async () => {
+  const below = seeded(20261227);
+  const bytes = (length: number): Buffer => Buffer.from(Array.from({ length }, () => below(256)));
+  // The first 201 have a key of each length once.
+  const asked = Array.from({ length: 5_000 }, (_, i): [Buffer, Buffer] => [bytes(i <= 200 ? i : below(201)), bytes(below(201))]);
+  const got = await macs(asked);
+  asked.forEach(([key, message], i) => assert.equal(got[i], createHmac('sha256', key).update(message).digest('hex'), `${key.toString('hex')} ${message.toString('hex')}`));
+});
+
+test('an HMAC is asked for with two texts in hex, and nothing else', { skip }, async () => {
+  const wrong = ['["00"]', '["00","00","00"]', '["0","00"]', '["00","0G"]', '["AA","00"]', '[0,"00"]', '{}'];
+  const answers = await ask(wrong.map((text) => ({ op: 'h', bytes: Buffer.from(text) })));
+  assert.deepEqual(answers.map((a) => [a.ok, a.bytes.toString()]), wrong.map(() => [false, 'shape']));
 });
 
 test('5,000 random messages match doorAuthMessage', { skip }, async () => {

@@ -21,6 +21,7 @@ mod base;
 use base::base64;
 use base::door_message::door_message;
 use base::framed;
+use base::hmac::hmac_sha256;
 use base::http::body::{BodyBad, Length, length_of, unchunk};
 use base::http::head::{HeadBad, cut, read_request, read_response, write_request, write_response};
 use base::json::{self, Bad, Json};
@@ -38,6 +39,7 @@ fn answer(operation: u8, bytes: &[u8], folder: Option<&str>) -> Result<Vec<u8>, 
     match operation {
         b'j' => rewrite(bytes),
         b's' => Ok(hex(&sha256(bytes)).into_bytes()),
+        b'h' => mac(bytes),
         b'm' => message(bytes),
         b'g' => get(bytes),
         b'b' => Ok(base64::encode(bytes).into_bytes()),
@@ -61,6 +63,14 @@ fn answer(operation: u8, bytes: &[u8], folder: Option<&str>) -> Result<Vec<u8>, 
 /// Reads JSON and writes it back.
 fn rewrite(text: &[u8]) -> Result<Vec<u8>, &'static str> {
     Ok(written(read(text)?))
+}
+
+/// The HMAC-SHA256 in hex, for `[key, message]`, both in hex.
+fn mac(text: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let Json::Arr(items) = read(text)? else { return Err("shape"); };
+    let [Json::Str(key), Json::Str(message)] = items.as_slice() else { return Err("shape"); };
+    let (Some(key), Some(message)) = (unhex(key.as_str()), unhex(message.as_str())) else { return Err("shape"); };
+    Ok(hex(&hmac_sha256(key.as_slice(), message.as_slice())).into_bytes())
 }
 
 /// The door's message for `[origin, method, path, body, ts]`.

@@ -1,0 +1,46 @@
+# charter-pages: Charter's website, served by the program in Rattle (rattle/README.md, "charter-door"), beside charter-door. Caddy sends it the requests for
+# pages, and asks charter-door for those that it does not answer (deploy/door/Caddy.snippet). Nothing is host-published. It has no key and no secret, sees nothing
+# of the door's data, and calls nobody. How to install and update it: docs/ops.md, "The pages in Rattle".
+#
+# CHARTER_PAGES_HOME (default /root/charter-pages) has one folder, log/, owned by uid 1000, mode 700: the request log. It has to be there, or the container is not made.
+# One program at a time for one log folder: at its start it cuts off a line that is not whole, which could be one that another is writing. The fixed name sees to that, and `up`
+# stops the old container before it starts the new one. Do not use `docker compose run` with this service, which makes a second one under another name.
+name: charter-pages
+services:
+  charter-pages:
+    build:
+      context: ../..
+      dockerfile: deploy/pages/Dockerfile
+    image: charter-pages:local
+    container_name: charter-pages
+    # Its first process gets no SIGTERM that it does not ask for. With this one before it, it ends at once and not after 10 s.
+    init: true
+    environment:
+      # As in door.env, or a page would be there from one server and not from the other.
+      CHARTER_RATTLE_PAGE: 'on'
+      CHARTER_PAGES_LOG_DIR: /log
+    volumes:
+      - type: bind
+        source: ${CHARTER_PAGES_HOME:-/root/charter-pages}/log
+        target: /log
+        bind:
+          create_host_path: false
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    mem_limit: 64m
+    memswap_limit: 64m
+    cpus: 0.5
+    # What it says is a line at start and at most one a minute.
+    logging:
+      driver: json-file
+      options:
+        max-size: 1m
+        max-file: '2'
+    expose: ['3702']
+    networks: [relay_deploy_net]
+    restart: unless-stopped
+
+networks:
+  relay_deploy_net:
+    external: true
