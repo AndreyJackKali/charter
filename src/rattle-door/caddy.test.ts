@@ -62,10 +62,13 @@ async function startCaddy(t: Until, pages: string, door: string): Promise<number
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
 
-/** The door's stand-in. It says that it is the door, and what it was asked, after this time. */
+/** The door's stand-in. It says that it is the door, and what it was asked, once it has the whole request, and after this time. An answer before the end of a body that is too long
+ * could reach the visitor in the place of Caddy's 413. */
 async function standIn(t: Until, ms = 0): Promise<string> {
   const server = createServer(async (req, res) => {
     req.resume();
+    const isWhole = await new Promise<boolean>((resolve) => { req.on('end', () => resolve(true)).on('close', () => resolve(false)); });
+    if (!isWhole) return;
     if (ms > 0) await sleep(ms);
     res.writeHead(200, { 'content-type': 'text/plain', 'x-who': 'door', 'x-asked': `${req.method} ${req.url}`, server: 'door' }).end('the door');
   }).listen(0, '127.0.0.1');

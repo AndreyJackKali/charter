@@ -80,13 +80,16 @@ function hold(session: ClientHttp2Session, n: number, size: number, hasLength: b
   return all;
 }
 
-/** A paid tick, and what it took. */
+/**
+ * A paid tick that strangers did not keep out. Without `request_buffers` in the site they take every place of the host, and this is a 503 for "capacity" at once. The time is for a tick that
+ * would wait for them. It has room, as a machine with much else to do has taken 3.8 s for one that nobody kept out.
+ */
 async function paidTick(w: World, id: string, index: number, what: string): Promise<void> {
   const from = performance.now();
   const { status, json } = await w.tick(id, index);
   const ms = Math.round(performance.now() - from);
   assert.equal(status, 200, `${what}: ${JSON.stringify(json)}`);
-  assert.ok(ms < 2_000, `${what}: ${ms} ms`);
+  assert.ok(ms < 8_000, `${what}: ${ms} ms`);
 }
 
 test('strangers with 200 requests that do not end keep no tick of the door out', { skip, timeout: 120_000 }, async (t) => {
