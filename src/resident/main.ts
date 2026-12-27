@@ -13,6 +13,7 @@ import { geminiAllowance, schedule, timedFetch } from '../social/runtime.js';
 import { StateStore, type SocialState } from '../social/state.js';
 import { runBot, telegramClient } from '../social/telegram.js';
 import { BALANCE_TICK_MS, balanceTick } from './balance.js';
+import { fetchBounties } from './bounties.js';
 import { parseResidentConfig } from './config.js';
 import { MoltbookClient } from './moltbook.js';
 import { MAX_REPLIES_DAY, commentUrl, scrubber, type ResidentDeps } from './replies.js';
@@ -120,6 +121,7 @@ async function main(): Promise<number> {
         model: geminiModel(config.gemini.apiKey, () => true, undefined, MAX_TOKENS),
         files: () => ({ ...loadConfigFiles(config.configDir), residentFactsMd: readFileSync(join(config.configDir, 'resident-facts.md'), 'utf8') }),
         offers: () => fetchOffers(config.doorUrl, fetchFn),
+        bounties: () => fetchBounties(config.doorUrl, fetchFn),
         now,
         live: () => readLiveFacts(config, now()),
       },
@@ -164,6 +166,7 @@ async function main(): Promise<number> {
         return { ...loadConfigFiles(config.configDir), residentFactsMd };
       },
       offers: () => fetchOffers(config.doorUrl, fetchFn),
+      bounties: () => fetchBounties(config.doorUrl, fetchFn),
       now,
     };
     // At most one Telegram alert an hour per loop; an in-memory clock covers a state file that cannot be written.
