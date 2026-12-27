@@ -41,7 +41,6 @@ async function behindCaddy(t: TestContext, change: (site: string) => string = (i
 
   const hostPort = w.port;
   const [port, dir] = [await freePort(), mkdtempSync(join(tmpdir(), 'host-caddy-'))];
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   // With no TLS, so that no certificate is made.
   writeFileSync(join(dir, 'Caddyfile'), `{
   admin off
@@ -54,7 +53,13 @@ async function behindCaddy(t: TestContext, change: (site: string) => string = (i
 ${change(siteOf()).replace('$HOST_NAME {', `http://127.0.0.1:${port} {\n\tbind 127.0.0.1`).replace('$HOST_PORT', String(w.port))}
 `);
   const child = spawn(caddy()!, ['run', '--config', join(dir, 'Caddyfile'), '--adapter', 'caddyfile'], { stdio: 'ignore', env: { ...process.env, HOME: dir, XDG_DATA_HOME: dir, XDG_CONFIG_HOME: dir } });
-  t.after(() => child.kill('SIGKILL'));
+  const ended = once(child, 'close');
+  // It writes to its folder while it runs, so that goes once it has ended.
+  t.after(async () => {
+    child.kill('SIGKILL');
+    await ended;
+    rmSync(dir, { recursive: true, force: true });
+  });
   // `World` calls the port that this names, so from here on `w.port` is Caddy's.
   w.env.CHARTER_HOST_PORT = String(port);
   await w.until('Caddy answers', () => fetch(`http://127.0.0.1:${port}/v1/health`).then((r) => r.ok, () => false));

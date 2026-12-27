@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { coreRunsHere } from '../door/test-core.js';
 import { caddy, freePort } from '../rattle-base/serve.js';
 import { everyFile, filesOf } from './compare.js';
-import { folder, ran, REAL, startDoor, startPages, website, type Running } from './programs.js';
+import { folder, ran, REAL, startDoor, startPages, stopFirst, website, type Running } from './programs.js';
 
 const skip = coreRunsHere() || (caddy() ? false : 'there is no caddy in PATH or CADDY');
 const SNIPPET = readFileSync(new URL('../../deploy/door/Caddy.snippet', import.meta.url), 'utf8');
@@ -49,7 +49,12 @@ async function startCaddy(t: Until, pages: string, door: string): Promise<number
   const child = spawn(caddy()!, ['run', '--config', join(dir, 'Caddyfile'), '--adapter', 'caddyfile'], { stdio: ['ignore', 'ignore', 'pipe'], env: { HOME: dir, XDG_DATA_HOME: dir, XDG_CONFIG_HOME: dir } });
   let said = '';
   child.stderr.on('data', (part: Buffer) => { said += part.toString(); });
-  t.after(() => child.kill('SIGKILL'));
+  const ended = once(child, 'close');
+  // It writes to its folder while it runs.
+  stopFirst(t, async () => {
+    child.kill('SIGKILL');
+    await ended;
+  });
   for (let n = 0; ; n++) {
     const isOpen = await new Promise<boolean>((resolve) => {
       const socket = connect(port, '127.0.0.1', () => { socket.destroy(); resolve(true); }).on('error', () => resolve(false));
