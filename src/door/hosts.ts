@@ -405,7 +405,7 @@ const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
  * host's channels. No side effects.
  */
 export function capitalAllocator(o: {
-  registry: HostRegistry;
+  registry: Pick<HostRegistry, 'get' | 'all'>;
   locked: AtRisk;
   probeDeposit: bigint;
   hostDeposit: bigint;
@@ -452,7 +452,7 @@ export const IDLE_WITHDRAW_MS = 7 * 86_400_000;
 export const REAP_EVERY_MS = 3_600_000;
 
 export interface ReaperDeps {
-  registry: HostRegistry;
+  registry: Pick<HostRegistry, 'all'>;
   payer: {
     channels(hostId: string): Promise<DoorChannel[]>;
     resync(hostId: string, channelId: string): Promise<void>;

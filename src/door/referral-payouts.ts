@@ -158,7 +158,7 @@ export type SendResult =
 export type ReferralSend = (to: `0x${string}`, amount: bigint) => Promise<SendResult>;
 
 export interface PayoutDeps {
-  store: ReferralStore;
+  store: Pick<ReferralStore, 'all' | 'get' | 'markPaid' | 'hold' | 'release' | 'setHome'>;
   log: PayoutLog;
   opsFile: string;
   cfg: Pick<ReferralConfig, 'minPayout' | 'dailyCap' | 'keep'>;

@@ -34,7 +34,7 @@ export const createFacilitatorConfig: typeof realConfig = (id, secret) => ({ ...
 
 export let doorApp: typeof import('../door/server.js').doorApp;
 
-const REPLACED = /^(@coinbase\/x402|\.\/safe-fetch\.js|\.\/server\.js)$/;
+const REPLACED = /^(@coinbase\/x402|\.\.?\/safe-fetch\.js|\.\/server\.js)$/;
 
 async function start(): Promise<void> {
   // A door that others can reach must never be told to call this machine.

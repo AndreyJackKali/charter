@@ -1,26 +1,21 @@
 #!/usr/bin/env node
-import { readFileSync, rmSync, statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { BatchSettlementChannelManager } from '@x402/evm/batch-settlement/server';
-import { createPublicClient, http, isAddress } from 'viem';
+import { createPublicClient, http } from 'viem';
 import { base } from 'viem/chains';
 import { idleMsFor, startClaims, x402Command } from '../x402/claims.js';
-import { createFacilitatorConfig } from '@coinbase/x402';
 import type { ReceiptSigner } from './receipts.js';
 import { privateKeyToAccount } from 'viem/accounts';
 import type { HostApi } from '../tenant/host-api.js';
 import type { Offer } from '../types.js';
-import { CAPITAL_FILE, CapitalBook, capitalAtRisk } from './capital.js';
-import { baseChannelChain } from './channel-chain.js';
 import { OPTIN_CODES_FILE, OptinCodes, optinKey, parseXHandle } from './optin-codes.js';
-import { checkReferralFund, doorFunding, referralConfig, parseSweepKeep, parseCdpKey, parsePayerKey, parseTrustProxy, rattlePageOn } from './config.js';
+import { checkReferralFund, doorFunding, referralConfig, parsePayerKey, parseTrustProxy, rattlePageOn } from './config.js';
 import { fetchHostOffer, listedOffers } from './host-offers.js';
-import { DEPOSIT_TICK_TIMEOUT_MS, doorPayer, httpHostApi, type DoorPayer, type ReadContract } from './host-http.js';
-import { HostQueue } from './host-queue.js';
-import { CAPITAL, CORE_DIFFERS_FILE, CORE_SHADOW_FILE, CORE_STATE_FILE, coreMode, CoreShadow, DEPOSIT, FLOOR, RANGES, REFERRAL, SWEEP, TIMEOUT } from './core-shadow.js';
+import { httpHostApi } from './host-http.js';
+import { applyOpsLogged, baseRpcUrl, claimManager, hostFetch, need, payingSide, x402Config, type DoorFacts, type KeyEvents, type PayingSide } from './pay/books.js';
+import { CAPITAL, DEPOSIT, FLOOR, RANGES, REFERRAL, SWEEP, TIMEOUT } from './core-shadow.js';
 import { requireRules } from '../core/client.js';
-import { modeOf } from '../core/rules.js';
-import { capitalAllocator, hostFundingWaiting, HOSTS_FILE, HostRegistry, leasesTicking, startChannelReaper } from './hosts.js';
+import { hostFundingWaiting, HOSTS_FILE, HostRegistry, leasesTicking } from './hosts.js';
 import { DoorLedger, LEDGER_FILE, offerOfSnapshot } from './ledger.js';
 import { lateSettle } from './late-settle.js';
 import { guardedPass } from './pass-guard.js';
@@ -35,28 +30,18 @@ import { bountyCheckCommand, liveCheckDeps } from './bounty-check.js';
 import { parseRecurringStarts } from './recurring.js';
 import { BOUNTY_CLAIMS_FILE, BountyStore, bountiesCommand } from './bounties.js';
 import { GrantStore, readFundPublic } from './grants.js';
-import { BASE_USDC, buildSchemes, facilitatorOffersBatch, facilitatorSupportedKinds, parseClaimKey, usdcArrival, type Schemes, type X402Config } from '../x402/seller.js';
-import { baseUsdcWallet, startSweep } from './sweep.js';
+import { buildSchemes, facilitatorOffersBatch, facilitatorSupportedKinds, usdcArrival } from '../x402/seller.js';
 import { unblockCommand } from './unblock.js';
 import { enforceWeb, WEB_BLOCKS_FILE, WebBlocks, webCommand, type WebState } from './web-blocks.js';
 import { hostsCommand } from './hosts-command.js';
 import { REFERRALS_FILE, ReferralStore } from './referrals.js';
-import { applyReferralOps, baseReferralSend, guardedPayouts, holdOpenIntents, PAYOUTS_FILE, PayoutLog, payoutOnce, REFERRAL_OPS_FILE, waitWhile } from './referral-payouts.js';
+import { holdOpenIntents, PAYOUTS_FILE, PayoutLog, REFERRAL_OPS_FILE } from './referral-payouts.js';
 import { referralsCommand } from './referrals-command.js';
 import { checkResidents, doorFetchCard, residentsCommand, RESIDENTS_FILE, ResidentStore } from './residents.js';
 
 const REQUEST_LOG_FILE = 'requests.jsonl';
 /** Visits to the link in Moltbook text, and what those visitors did the same day (campaign.ts). */
 const CAMPAIGN_FILE = 'moltbook.jsonl';
-/** The body a host may answer the door with: an output part (48 KiB as base64) and its JSON wrapper fit. */
-const HOST_MAX_BYTES = 128 * 1024;
-
-function need(env: NodeJS.ProcessEnv, name: string): string {
-  const v = env[name]?.trim();
-  if (!v) throw new Error(`${name} is required`);
-  return v;
-}
-
 /** The door's Base key (CHARTER_DOOR_PAYER_KEY_FILE), which pays hosts and is the renters' payTo. Readable by its owner only. */
 /** Receipts are signed by the door's payer key: its address is already public as `payer` in /v1/door. */
 function receiptSigner(key: `0x${string}`): ReceiptSigner {
@@ -70,56 +55,12 @@ function payerKey(env: NodeJS.ProcessEnv): `0x${string}` {
   return parsePayerKey(readFileSync(file, 'utf8'));
 }
 
-/** The renter-facing x402 config: where payments go, which facilitator, the claim key, the channel records. */
-function x402Config(env: NodeJS.ProcessEnv, payTo: `0x${string}`): X402Config {
-  return {
-    payTo,
-    network: 'eip155:8453',
-    facilitatorUrl: env.X402_FACILITATOR_URL?.trim() || 'https://facilitator.payai.network',
-    claimKey: parseClaimKey(readFileSync(need(env, 'CHARTER_CLAIM_KEY_FILE'), 'utf8')),
-    channelDir: join(need(env, 'CHARTER_DATA_DIR'), 'x402-channels'),
-    // Never verify a voucher against mirrored state alone: the facilitator's answer is what tells the
-    // door a payer asked to withdraw, and the door pays the host before it claims. 0 forces that sync
-    // on every voucher (seller.ts says what the field does).
-    onchainStateTtlMs: 0,
-    ...cdpExact(env),
-  };
-}
-
-/** CDP as the exact facilitator, when CHARTER_CDP_KEY_FILE names a key: what lists the door in CDP's Bazaar. */
-function cdpExact(env: NodeJS.ProcessEnv): Pick<X402Config, 'exactFacilitator'> {
-  const file = env.CHARTER_CDP_KEY_FILE?.trim();
-  if (!file) return {};
-  const key = parseCdpKey(readFileSync(file, 'utf8'));
-  return { exactFacilitator: createFacilitatorConfig(key.id, key.secret) };
-}
-
-function claimManager(cfg: X402Config, schemes: Schemes): BatchSettlementChannelManager {
-  return new BatchSettlementChannelManager({ scheme: schemes.batch, facilitator: schemes.facilitator, receiver: cfg.payTo as `0x${string}`, token: BASE_USDC, network: cfg.network });
-}
-
-/** BASE_RPC_URL, default the public Base endpoint. */
-const baseRpcUrl = (env: NodeJS.ProcessEnv): string => env.BASE_RPC_URL?.trim() || 'https://mainnet.base.org';
-
-/** Base reads for the door's host channels. */
-function baseReader(env: NodeJS.ProcessEnv): ReadContract {
-  const client = createPublicClient({ chain: base, transport: http(baseRpcUrl(env)) });
-  return (args) => client.readContract(args as Parameters<typeof client.readContract>[0]);
-}
-
-/**
- * fetch for every call to a host, free or paid: safeFetch, with room for an output part. Its time limit is the
- * longest a call may run (a tick carrying a deposit); httpHostApi holds every other call to HOST_TIMEOUT_MS.
- */
-const hostFetch: typeof fetch = (input, init) => safeFetch(input as string | URL | Request, { ...init, maxBytes: HOST_MAX_BYTES, timeoutMs: DEPOSIT_TICK_TIMEOUT_MS });
-
 /**
  * One HostApi per host and payment terms (url, payTo, tick price), kept for the door's life: what a tick
  * paid is remembered across calls, so a spent index is never sent again. A lease snapshots its offer, so all
  * of one lease's calls reach one instance; every instance shares the door's payer and one queue.
  */
-function hostApis(payer: DoorPayer): (o: Offer) => HostApi {
-  const queue = new HostQueue();
+function hostApis({ payer, queue }: Pick<PayingSide, 'payer' | 'queue'>): (o: Offer) => HostApi {
   const apis = new Map<string, HostApi>();
   return (o) => {
     // A lease from before the cut-over names no HTTPS host: there is nothing to call.
@@ -176,20 +117,14 @@ async function main(): Promise<void> {
   const referralCfg = referralConfig(env);
   checkReferralFund(referralCfg, fundToken !== undefined, fundAddressRaw);
   const referralStore = new ReferralStore(join(dataDir, REFERRALS_FILE));
-  const payoutLog = new PayoutLog(join(dataDir, PAYOUTS_FILE));
-  const referralOps = { store: referralStore, log: payoutLog, opsFile: join(dataDir, REFERRAL_OPS_FILE), now: Date.now };
-  const referralAlert = async (m: string) => console.error(`charter-door ${m}`);
-  // An operator's resolve written while the door was down closes its intent before open intents are held.
-  // A referral file problem must not keep the door from serving renters: it is logged, and holding still runs.
-  const applyOpsLogged = (): void => {
-    try {
-      applyReferralOps(referralOps);
-    } catch (e) {
-      console.error(`charter-door referral ops not applied: ${errorReason(e)}`);
-    }
-  };
-  applyOpsLogged();
-  await holdOpenIntents({ store: referralStore, log: payoutLog, alert: referralAlert });
+  {
+    // This log ends with the block: the payment code opens its own below, and only that one is written to from there on.
+    const payoutLog = new PayoutLog(join(dataDir, PAYOUTS_FILE));
+    const referralOps = { store: referralStore, log: payoutLog, opsFile: join(dataDir, REFERRAL_OPS_FILE), now: Date.now };
+    const referralAlert = async (m: string) => console.error(`charter-door ${m}`);
+    applyOpsLogged(referralOps);
+    await holdOpenIntents({ store: referralStore, log: payoutLog, alert: referralAlert });
+  }
   console.log(referralCfg.bps > 0
     ? `charter-door: referrals pay ${referralCfg.bps} bps, ${referralCfg.hosts.size} listed hosts`
     : `charter-door: referrals off (CHARTER_REFERRAL_BPS 0), ${referralCfg.hosts.size} listed hosts`);
@@ -203,76 +138,54 @@ async function main(): Promise<void> {
 
   // Hosts: who registered, what the door has locked in their channels, and how much more it may lock.
   const registry = new HostRegistry(join(dataDir, HOSTS_FILE));
-  const capital = new CapitalBook(join(dataDir, CAPITAL_FILE));
-  // What the caps count: deposits not withdrawn and not yet charged by the host (R10). `payer` is built below; this runs later.
-  const locked = capitalAtRisk(capital, (hostId) => payer.chargedNow(hostId));
   const largeHosts = new Set(funding.largeHosts);
-  const depositFor = capitalAllocator({
-    largeHosts,
-    registry, locked, probeDeposit: funding.probeDeposit, hostDeposit: funding.hostDeposit, probeCap: funding.probeCap, hostCap: funding.hostCap,
-  });
   const key = payerKey(env);
   // Unset: no opt-in code is served (the X account is not up, or Drew turned naming off).
   const socialHandle = parseXHandle(env.CHARTER_SOCIAL_X_HANDLE, 'CHARTER_SOCIAL_X_HANDLE');
-  // charter-core is asked what the door may sign: in shadow its answer is only written down, on, nothing is signed without its yes (docs/ops.md).
-  const mode = coreMode(env.CHARTER_CORE);
-  // And, by CHARTER_CORE_RANGES, whether a tick keeps one price across attempts: the same program, asked kind 2.
-  const rangesMode = modeOf(RANGES, env);
-  // By CHARTER_CORE_DEPOSIT, how much the door deposits into a host's channel: kind 3.
-  const depositMode = modeOf(DEPOSIT, env);
-  // By CHARTER_CORE_TIMEOUT, whether a deposit lost to a timeout is the door's own wait, inside the day's cap: kind 4.
-  const timeoutMode = modeOf(TIMEOUT, env);
-  // By CHARTER_CORE_REFERRAL, what one referral payout may send: kind 8.
-  const referralMode = modeOf(REFERRAL, env);
-  // By CHARTER_CORE_SWEEP, the daily sweep to the operator's address: kind 9.
-  const sweepMode = modeOf(SWEEP, env);
-  // By CHARTER_CORE_CAPITAL, the two totals that a deposit is weighed by: kind 11.
-  const capitalMode = modeOf(CAPITAL, env);
-  // By CHARTER_CORE_FLOOR, the paid time a payer is shown: kind 13.
-  const floorMode = modeOf(FLOOR, env);
-  const modes = [mode, rangesMode, depositMode, timeoutMode, referralMode, sweepMode, capitalMode, floorMode];
-  const coreState = join(dataDir, CORE_STATE_FILE);
-  // The ops check watches this file, so it is there only while charter-core is in charge.
-  if (!modes.includes('on')) rmSync(coreState, { force: true });
-  const core = modes.every((m) => m === 'off') ? undefined
-    : new CoreShadow({ file: join(dataDir, CORE_SHADOW_FILE), inCharge: mode === 'on', tick: mode, ranges: rangesMode, deposit: depositMode, timeout: timeoutMode, referral: referralMode, sweep: sweepMode, capital: capitalMode, floor: floorMode, stateFile: coreState, differsFile: join(dataDir, CORE_DIFFERS_FILE) });
+  // A host's channel goes quiet once neither a renter's lease nor a probe has paid through it.
+  const lastLeaseAt = (hostId: string): number | undefined => {
+    let last = registry.get(hostId)?.probes.lastAt;
+    for (const l of ledger.all()) {
+      if (l.offer.hostId !== hostId) continue;
+      const at = Math.max(l.createdAt, l.lastTickAt ?? 0);
+      if (last === undefined || at > last) last = at;
+    }
+    return last;
+  };
+  // A renter still paying a dropped host: its channel is left until that lease stops ticking.
+  const ticking = (hostId: string): boolean => leasesTicking(ledger.all(), hostId, Date.now());
+  // The payment code reads the door's records through `facts`, and writes into them, each at once, through `events`.
+  const facts: DoorFacts = {
+    host: (id) => registry.get(id),
+    hosts: () => registry.all(),
+    ticking,
+    lastLeaseAt,
+    intervals: () => ledger.all().map((l) => l.offer.intervalSeconds),
+    referrers: () => referralStore.all(),
+  };
+  const events: KeyEvents = {
+    depositSigned: (e) => ledger.depositSigned(e.hostId),
+    depositLapsed: (e) => ledger.depositLapsed(e.hostId, Date.now()),
+    paid: (e) => referralStore.markPaid(e.address, e.amount, e.payoutId),
+    held: (e) => referralStore.hold(e.address, e.reason),
+    released: (e) => referralStore.release(e.address),
+    homeBound: (e) => referralStore.setHome(e.homeId, e.address),
+  };
+  const paying = payingSide({ env, dataDir, key, facts, events, now: Date.now });
+  const { core, payer, locked, depositFor } = paying;
   // A setting that is `on` ahead of the installed program stops the door here, before anything is paid; one in shadow is
   // alerted on and the door goes on. Kind 1 is not checked so: every program has it.
   if (core) await requireRules(core, env, [RANGES, DEPOSIT, TIMEOUT, REFERRAL, SWEEP, CAPITAL, FLOOR]).catch(async (e: unknown) => (await core.stop(), Promise.reject(e)));
-  const payer = doorPayer({
-    key,
-    ...(core && mode !== 'off' ? { core } : {}),
-    ...(core?.ranges ? { ranges: core.ranges } : {}),
-    ...(core?.deposits ? { deposits: core.deposits } : {}),
-    ...(core?.risks ? { risks: core.risks } : {}),
-    channelDir: env.CHARTER_HOST_CHANNEL_DIR?.trim() || join(dataDir, 'host-channels'),
-    depositFor,
-    atRisk: locked,
-    fetch: hostFetch,
-    onDeposit: (hostId, channelId, amount) => {
-      capital.deposited(hostId, amount);
-      ledger.depositSigned(hostId);
-      console.log(`charter-door: deposit ${amount} micro-USDC signed into channel ${channelId} of host ${hostId}`);
-    },
-    onDepositLapsed: (hostId, channelId, amount) => {
-      capital.withdrawn(hostId, amount);
-      ledger.depositLapsed(hostId, Date.now());
-      console.log(`charter-door: deposit ${amount} micro-USDC into channel ${channelId} of host ${hostId} lapsed unlanded; released`);
-    },
-    readContract: baseReader(env),
-  });
   // A deposit or settle whose answer was lost before a restart: the chain says what landed.
   try {
     await payer.resyncAll();
   } catch (e) {
     console.error(`charter-door: host channels not resynced from chain at boot: ${errorReason(e)}`);
   }
-  const apiOf = hostApis(payer);
+  const apiOf = hostApis(paying);
   const fetchOffer = (url: string) => fetchHostOffer(url, (input, init) => safeFetch(input as string | URL | Request, init ?? {}));
 
-  const x402 = x402Config(env, payer.address);
-  const schemes = buildSchemes(x402);
-  const claims = claimManager(x402, schemes);
+  const { x402, schemes, claims } = paying;
   // Batch is offered only when the facilitator lists it: otherwise every tick, exact included, would fail.
   const offerBatch = await facilitatorOffersBatch(x402.facilitatorUrl, x402.network);
   if (!offerBatch) console.error(`charter-door: ${x402.facilitatorUrl} does not list batch-settlement on ${x402.network}; ticks are exact only until a restart`);
@@ -314,7 +227,7 @@ async function main(): Promise<void> {
     ...(fundToken ? { fundToken } : {}),
     ...(fundAddressRaw ? { fundAddress: fundAddressRaw.toLowerCase() } : {}),
     allowances,
-    referrals: { store: referralStore, bps: referralCfg.bps, hosts: referralCfg.hosts, log: payoutLog },
+    referrals: { store: referralStore, bps: referralCfg.bps, hosts: referralCfg.hosts, log: paying.payoutLog },
     ...(allowToken ? { allowToken } : {}),
     ...(allowAddressRaw ? { allowAddress: allowAddressRaw.toLowerCase() } : {}),
     ...(env.CHARTER_ALLOW_PAGE_URL?.trim() ? { allowPageUrl: env.CHARTER_ALLOW_PAGE_URL.trim() } : {}),
@@ -337,66 +250,13 @@ async function main(): Promise<void> {
   const server = app.listen(port, host);
   console.log(`charter-door listening on ${host}:${port}, paying hosts as ${payer.address}`);
   // The refund idle window follows the longest interval of any lease this door has opened (two hours on an hourly offer).
-  startClaims(claims, { log: (m) => console.log(m), idleMs: () => idleMsFor(ledger.all().map((l) => l.offer.intervalSeconds)) });
+  startClaims(claims, { log: (m) => console.log(m), idleMs: () => idleMsFor(facts.intervals()) });
   const stopProbes = startProbes({
     registry, apiOf, fetchOffer, depositFor, locked, probeMaxTick: funding.probeMaxTick, largeHosts, perDay: funding.probesPerDay,
     now: Date.now, log: (m) => console.log(`charter-door: ${m}`),
   });
-  // A host's channel goes quiet once neither a renter's lease nor a probe has paid through it.
-  const lastLeaseAt = (hostId: string): number | undefined => {
-    let last = registry.get(hostId)?.probes.lastAt;
-    for (const l of ledger.all()) {
-      if (l.offer.hostId !== hostId) continue;
-      const at = Math.max(l.createdAt, l.lastTickAt ?? 0);
-      if (last === undefined || at > last) last = at;
-    }
-    return last;
-  };
-  // A renter still paying a dropped host: its channel is left until that lease stops ticking.
-  const ticking = (hostId: string): boolean => leasesTicking(ledger.all(), hostId, Date.now());
-  const stopReaper = startChannelReaper({
-    registry, payer, chain: baseChannelChain(baseRpcUrl(env), key), lastLeaseAt, ticking,
-    // Releasing what is at risk leaves the book equal to what the host charged: nothing counted once channels are empty.
-    capital: { locked, withdrawn: (hostId, amount) => capital.withdrawn(hostId, amount) },
-    now: Date.now, log: (m) => console.log(`charter-door: ${m}`),
-  });
-  // Daily: everything the wallet holds above CHARTER_SWEEP_KEEP goes to CHARTER_SWEEP_TO. A failure is logged
-  // at error level with a stable prefix the ops check greps for.
-  const sweepTo = need(env, 'CHARTER_SWEEP_TO');
-  if (!isAddress(sweepTo)) throw new Error('CHARTER_SWEEP_TO must be a valid 0x address (a mixed-case one must match its checksum)');
-  const sweepKeep = parseSweepKeep(env.CHARTER_SWEEP_KEEP);
-  const wallet = baseUsdcWallet(baseRpcUrl(env), key);
-  // The payout run awaits its sends (minutes, with the receipt wait): the ops timer skips while it is in flight,
-  // so an operator's resolve never closes an intent a send is still deciding.
-  const payouts = guardedPayouts(
-    () =>
-      payoutOnce({
-        ...referralOps,
-        cfg: referralCfg,
-        // The wallet's free USDC: host channel deposits are already out of it.
-        balance: wallet.balance,
-        send: baseReferralSend(baseRpcUrl(env), key),
-        info: (m) => console.log(`charter-door: ${m}`),
-        alert: referralAlert,
-        ...(core?.referrals ? { core: core.referrals } : {}),
-      }),
-    applyOpsLogged,
-  );
-  // Referral payouts run just before each sweep, and the sweep leaves what referrers are owed in the wallet.
-  const stopSweep = startSweep({
-    ...wallet,
-    keep: sweepKeep,
-    to: sweepTo as `0x${string}`,
-    log: (m) => console.log(`charter-door: ${m}`),
-    alert: async (m) => console.error(`charter-door ${m}`),
-    reserve: () => referralStore.totalOwed(),
-    ...(referralCfg.bps > 0 ? { before: payouts.run } : {}),
-    ...(core?.sweeps ? { core: core.sweeps } : {}),
-  });
-  // An operator's bind, release or resolve takes effect within a minute, not at the next daily run, and never
-  // while a payout run is in flight (the run applies them itself at its start; the first tick after it, the rest).
-  const opsTimer = setInterval(() => void payouts.tick(), 60_000);
-  opsTimer.unref();
+  paying.startReaper();
+  paying.startSweep();
   // A web block or its lifting (`charter-door web block <homeId>`), and what a grant allows, reaches a running lease's host within a minute.
   // Leases are told one after another and a host call can hang to its timeout, so a pass can outlast the minute:
   // guardedPass keeps the next tick from doubling it and repeating the same host calls alongside the first pass.
@@ -436,17 +296,10 @@ async function main(): Promise<void> {
   setTimeout(() => void residentsPass(true), 60_000).unref();
   await new Promise<void>((resolve) => {
     const stop = async () => {
-      stopSweep();
-      clearInterval(opsTimer);
-      // A deploy restart must not kill a payout send mid-flight: wait for the run (its receipt wait is 120 s).
-      if (payouts.busy()) {
-        console.log('charter-door: referral payout run in flight; waiting up to 130 s before stopping');
-        const settled = await waitWhile(payouts.busy, 130_000, (ms) => new Promise((r) => setTimeout(r, ms)));
-        if (!settled) console.error('charter-door referral payout run still in flight after 130 s; stopping anyway (an open intent is held at the next start)');
-      }
+      // Not awaited when nothing is under way: the rest then follows in the same turn.
+      const waiting = paying.stop();
+      if (waiting) await waiting;
       stopProbes();
-      stopReaper();
-      void claims.stop();
       // In charge, a tick under way may still need its yes: charter-core ends with the last request, or with the door.
       server.close(() => void core?.stop());
       if (!core?.inCharge) void core?.stop();
