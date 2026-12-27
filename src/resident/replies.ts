@@ -7,6 +7,7 @@ import { preFilter } from '../social/replies.js';
 import type { Sources } from '../social/sources.js';
 import type { LogRow, StateStore } from '../social/state.js';
 import { HEARTBEAT_MAX_AGE_MS, type Telegram } from '../social/telegram.js';
+import { bountyFacts, type LiveBounties } from './bounties.js';
 import type { ResidentConfig } from './config.js';
 import { MoltbookChallengeMissingError, MoltbookError, MoltbookUnknownResultError, type MbComment, type MbPosted, type MoltbookClient } from './moltbook.js';
 import type { ResidentState, ResidentStore } from './store.js';
@@ -67,6 +68,8 @@ export interface ResidentDeps {
   /** Re-read on every call, so edits apply on the next tick. */
   files: () => ConfigFiles & { residentFactsMd: string };
   offers: () => Promise<OfferLite[]>;
+  /** Charter's bounties as the door lists them now. Without it nothing is said of which are open. */
+  bounties?: () => Promise<LiveBounties>;
   now: () => number;
 }
 
@@ -281,6 +284,7 @@ export async function handleComment(deps: ResidentDeps, c: MbComment): Promise<'
       now,
       excludePayers: new Set(),
     });
+    if (deps.bounties) facts.facts.push(...bountyFacts(await deps.bounties().catch(() => undefined), cfg.siteUrl, now));
   } catch (e) {
     await alertHourly('resident_facts', `resident replies wait: no fact sheet: ${errText(e)}`);
     return 'retry';

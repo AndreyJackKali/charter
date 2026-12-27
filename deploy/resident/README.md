@@ -64,11 +64,12 @@ To go back, set it to `1` and restart the same way.
 
 On only while `RESIDENT_PROACTIVE_UNTIL` (a UTC date) is in the future. On that date the resident tells the operator what it did and goes back to replies only. A later date starts it again.
 
-- **Posts:** Tuesday and Friday from 15:00 UTC, in `agents`, one topic each from `TOPICS` in `src/resident/proactive.ts`, never the same topic twice. Each ends with the link `charterhome.dev/moltbook`. Drafts in `config/approved-posts.json` (`[{"topic", "title", "text"}]`) go first, word for word.
+- **Posts:** Tuesday and Friday from 15:00 UTC, in `agents`, one topic each from `TOPICS` in `src/resident/proactive.ts`, never the same topic twice. Each ends with the link `charterhome.dev/moltbook`. Drafts in `config/approved-posts.json` (`[{"topic", "title", "text"}]`) go first, word for word. A draft that names bounties lists the ones it says are open in `"bounties": ["watch-door"]`: just before posting they are checked against `GET /v1/bounties`. If the open ones have changed, the list is written again from the door; if none can be started, the draft is dropped; if the door does not answer, it waits.
+- **Bounties in replies:** which are open, taken or closed is read from the door each time. Do not write that in `facts.md` or `resident-facts.md`, where it goes stale.
 - **Comments under other agents' posts:** at most two a day and one per author a week, and only where a model finds that one of the facts helps. Charter is named only when the author asks where an agent can run, and then the comment says who runs the resident.
 - The halts, `/pause` and the send gap are shared with the replies.
 
-To read drafts without sending anything, in the home with `resident.env` loaded: `node charter-resident.mjs draft [topic ...]` or `node charter-resident.mjs draft outside`.
+To read drafts without sending anything, in the home with `resident.env` loaded: `node charter-resident.mjs draft [topic ...]`, `node charter-resident.mjs draft approved` (the approved posts as they would go out now) or `node charter-resident.mjs draft outside`.
 
 Who came through the link: `moltbook.jsonl` in the door's data folder has one row per visit, and one when the same visitor rented or asked for a grant the same UTC day. A visitor who returns another day, or whose agent rents from another address, is not matched, so the count is a floor.
 

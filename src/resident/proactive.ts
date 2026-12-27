@@ -3,10 +3,11 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { compose, type Channel, type MentionInput } from '../social/compose.js';
 import { buildFactSheet, type Fact, type FactSheet } from '../social/facts.js';
-import { countAttempt, hasLink, MAX_ATTEMPTS, tell } from '../social/publish.js';
+import { countAttempt, hasLink, hourlyAlertDue, MAX_ATTEMPTS, tell } from '../social/publish.js';
 import { preFilter } from '../social/replies.js';
 import { StateStore, type LogRow } from '../social/state.js';
 import { MoltbookChallengeMissingError, MoltbookError, type MbPost, type MbPosted } from './moltbook.js';
+import { bountyFacts, bountyPost, type LiveBounties } from './bounties.js';
 import type { ResidentConfig } from './config.js';
 import { commentUrl, halt, REMOVED_HALT, RESIDENT_CHANNEL, scrubber, secretsOf, VERIFY_HALT, type ResidentDeps } from './replies.js';
 import { ResidentStore, type ResidentState } from './store.js';
@@ -146,6 +147,12 @@ function logger(deps: ResidentDeps): Log {
   };
 }
 
+/** The live bounty facts. A door that does not answer never holds up a reply or a post about something else. */
+async function liveBountyFacts(deps: Pick<ResidentDeps, 'bounties' | 'cfg' | 'now'>): Promise<Fact[]> {
+  if (!deps.bounties) return [];
+  return bountyFacts(await deps.bounties().catch(() => undefined), deps.cfg.siteUrl, deps.now());
+}
+
 async function factSheet(deps: ProactiveDeps): Promise<{ facts: FactSheet; files: ReturnType<ResidentDeps['files']> }> {
   const files = deps.files();
   const facts = buildFactSheet({
@@ -157,7 +164,7 @@ async function factSheet(deps: ProactiveDeps): Promise<{ facts: FactSheet; files
     now: deps.now(),
     excludePayers: new Set(),
   });
-  facts.facts.push(...deps.live());
+  facts.facts.push(...deps.live(), ...(await liveBountyFacts(deps)));
   return { facts, files };
 }
 
@@ -277,11 +284,13 @@ async function send(deps: ProactiveDeps, what: string, call: () => Promise<MbPos
   return { result: 'live', id: posted.id };
 }
 
-export interface ApprovedPost { topic: string; title: string; text: string; notBefore?: string }
+/** `bounties`: the ids of the bounties the text says are open. They are checked against the door just before posting. */
+export interface ApprovedPost { topic: string; title: string; text: string; notBefore?: string; bounties?: string[] }
 
 /**
  * Approved drafts, used word for word before anything is written: config/approved-posts.json,
- * [{topic, title, text, notBefore?}]. A draft with notBefore (an ISO time) waits until then, and the drafts after it go first.
+ * [{topic, title, text, notBefore?, bounties?}]. A draft with notBefore (an ISO time) waits until then, and the drafts after
+ * it go first. One with `bounties` is rewritten from the live list when that no longer matches, and dropped when none is open.
  */
 export function approvedPosts(configDir: string): ApprovedPost[] {
   let text: string;
@@ -296,9 +305,10 @@ export function approvedPosts(configDir: string): ApprovedPost[] {
     if (!v || typeof v !== 'object') return false;
     const r = v as Record<string, unknown>;
     if (!(['topic', 'title', 'text'] as const).every((k) => typeof r[k] === 'string')) return false;
+    if (r.bounties !== undefined && !(Array.isArray(r.bounties) && r.bounties.length && r.bounties.every((x) => typeof x === 'string'))) return false;
     return r.notBefore === undefined || (typeof r.notBefore === 'string' && Number.isFinite(Date.parse(r.notBefore)));
   };
-  if (!Array.isArray(raw) || !raw.every(ok)) throw new Error('approved-posts.json must be a list of {topic, title, text, notBefore?}');
+  if (!Array.isArray(raw) || !raw.every(ok)) throw new Error('approved-posts.json must be a list of {topic, title, text, notBefore?, bounties?}');
   return raw;
 }
 
@@ -313,7 +323,35 @@ async function postTick(deps: ProactiveDeps, log: Log): Promise<void> {
   if (!POST_WEEKDAYS.includes(d.getUTCDay()) || d.getUTCHours() < POST_HOUR || store.get().lastPostDay === day) return;
   const s = store.get();
   const free = (id: string): boolean => !s.posts.some((p) => p.topic === id) && !s.droppedTopics.includes(id);
-  const ready = approvedPosts(cfg.configDir).find((p) => free(p.topic) && approvedDue(p, now));
+  let ready: { topic: string; title: string; text: string; rewritten?: boolean } | undefined;
+  let list: LiveBounties | undefined;
+  for (const p of approvedPosts(cfg.configDir).filter((x) => free(x.topic) && approvedDue(x, now))) {
+    if (!p.bounties) {
+      ready = p;
+      break;
+    }
+    try {
+      if (!deps.bounties) throw new Error('no bounty list to read');
+      list ??= await deps.bounties();
+    } catch (e) {
+      // Not known is not "still true": the post waits, and the next tick asks again.
+      let due = false;
+      deps.kill.update((x) => void (due = hourlyAlertDue(x, 'resident_bounties', now)));
+      if (due) {
+        log('error', `post ${p.topic} waits: ${errText(e)}`);
+        await tell(deps.tg, scrubber(secretsOf(cfg))(`post ${p.topic} waits, the bounty list cannot be read: ${errText(e)}`));
+      }
+      return;
+    }
+    const checked = bountyPost(p, p.bounties, list, cfg.siteUrl, now);
+    if (checked) {
+      ready = { topic: p.topic, ...checked };
+      break;
+    }
+    log('skip', `post ${p.topic} dropped: no bounty can be started now`);
+    await tell(deps.tg, `post dropped (${p.topic}): no bounty can be started now`);
+    store.update((x) => void x.droppedTopics.push(p.topic));
+  }
   const topic = ready ? undefined : TOPICS.find((t) => free(t.id));
   const id = ready?.topic ?? topic?.id;
   if (!id) return;
@@ -360,7 +398,7 @@ async function postTick(deps: ProactiveDeps, log: Log): Promise<void> {
     if (!x.ownPostIds.includes(r.id)) x.ownPostIds.unshift(r.id);
   });
   log('post', `${id}: ${post.title}`);
-  await tell(deps.tg, `Posted ${postUrl(r.id)}\n${post.title}`);
+  await tell(deps.tg, `Posted ${postUrl(r.id)}\n${post.title}${ready?.rewritten ? '\nThe open bounties had changed, so the list in it was written from the door.' : ''}`);
 }
 
 /** Reads the newest posts and leaves at most one comment. `onDraft` (the draft command) collects instead of sending. */
@@ -502,7 +540,7 @@ export async function proactiveTick(deps: ProactiveDeps): Promise<void> {
   }
 }
 
-/** `charter-resident draft [topic ...]` or `draft outside`: prints what would be written and sends nothing. State goes to a throwaway folder. */
+/** `charter-resident draft [topic ...]`, `draft approved` or `draft outside`: prints what would be written and sends nothing. State goes to a throwaway folder. */
 export async function draftCommand(base: Omit<ProactiveDeps, 'kill' | 'store' | 'tg'>, args: readonly string[], out: (line: string) => void): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), 'resident-draft-'));
   const deps: ProactiveDeps = {
@@ -514,6 +552,13 @@ export async function draftCommand(base: Omit<ProactiveDeps, 'kill' | 'store' | 
   };
   if (args[0] === 'outside') {
     await outsidePass(deps, (_k, t) => out(t), (p, verdict, text) => out(`[${verdict}] ${postUrl(p.id)} ${p.title}${text ? `\n${text}\n` : ''}`));
+    return;
+  }
+  if (args[0] === 'approved') {
+    for (const p of approvedPosts(base.cfg.configDir)) {
+      const r = p.bounties && base.bounties ? bountyPost(p, p.bounties, await base.bounties(), base.cfg.siteUrl, base.now()) : { ...p, rewritten: false };
+      out(r ? `## ${p.topic}${r.rewritten ? ' (rewritten from the live bounty list)' : ''}\n${r.title}\n\n${r.text}\n` : `## ${p.topic} dropped: no bounty can be started now\n`);
+    }
     return;
   }
   const topics = args.length ? TOPICS.filter((t) => args.includes(t.id)) : TOPICS;
