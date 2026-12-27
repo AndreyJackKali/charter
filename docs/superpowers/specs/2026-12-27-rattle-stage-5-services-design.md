@@ -1,6 +1,6 @@
 # Stage 5 of Built on Rattle: the services around the door
 
-Status: draft for Drew's approval, 2026-12-27. Follows `2026-12-21-built-on-rattle-design.md` (the stages, the gates) and
+Status: approved by Drew, 2026-12-27. Follows `2026-12-21-built-on-rattle-design.md` (the stages, the gates) and
 `2026-12-26-rattle-stage-4-door-design.md` (the door). Written before the plan of stage 4b. It is built only after switch 2 of stage 4.
 Every place that leans on 4b carries a mark, **[4b-1]** to **[4b-9]**, and one table says what happens if 4b turns out otherwise.
 
@@ -38,6 +38,20 @@ Lines are TypeScript without tests, counted at main `6db1090`.
 | The job images (`jobs/`) | Software that a renter runs in their own box |
 | Edison, Nikola and the morning briefing | Drew's own agents, not Charter's code |
 
+## Decided by Drew
+
+On 2026-12-27, all as recommended:
+
+1. One key program for each wallet until stage 6.
+2. The order: fund, allowance service, commands, X account, resident.
+3. The fit measurement stays TypeScript and is listed openly. A rented home, even ours, doesn't count as one of Charter's servers in the
+   finish line. The resident moves in any case, if its trial works.
+4. The Rattle programs may open the keys that are not a wallet's: Gemini, X, Telegram, Moltbook, and the tokens for the door.
+5. While a service's Rattle version is built, its TypeScript changes only for money and safety, one service at a time.
+6. A rehearsal with new wallets, at most 2 USDC and a little ETH, in principle. It gets its own yes on the day.
+
+Each merge, deploy, switch and public text still needs his yes, each time.
+
 ## Goals
 
 1. The fund, the allowance service, the X account and the resident run as Rattle programs, and so do the door's commands.
@@ -63,7 +77,7 @@ Lines are TypeScript without tests, counted at main `6db1090`.
 
 **Where the wallet keys stay until stage 6**
 
-1. **One small key program for each wallet. Recommended.** `charter-fund keys` and `charter-allow keys`, in the form of the door's in 4b. A
+1. **One small key program for each wallet. Chosen.** `charter-fund keys` and `charter-allow keys`, in the form of the door's in 4b. A
    fault in one reaches one pot. Cost: two more small programs until stage 6, and the splitting is work in TypeScript first.
 2. One key program for the door, the fund and the allowance service. Fewer programs, but all three wallets sit in one process, and a restart
    for one stops the others.
@@ -72,7 +86,7 @@ Lines are TypeScript without tests, counted at main `6db1090`.
 
 **What order**
 
-1. **Fund, allowance service, commands, X account, resident. Recommended.** It is the main design's order (bots last, nothing depends on
+1. **Fund, allowance service, commands, X account, resident. Chosen.** It is the main design's order (bots last, nothing depends on
    them), and the fund is the smaller and simpler of the two that pay: it pays from its own pot, and refunds nobody.
 2. Bots first, as harmless practice. But they share little with the payers: they need text rules and four outside services, not payments.
 
@@ -235,8 +249,8 @@ point of it is that it lives in a Charter home.
 ### The fit measurement
 
 It has to start `ssh`, `ssh-keygen` and `charter-x402`, and Rattle can't start a program. Writing SSH anew in Rattle would be larger than
-the whole stage, and a Rattle front with a TypeScript worker behind it would still be TypeScript. **Recommended: leave it as it is,** and
-say so on the public list, as software that runs in a rented home and not on Charter's servers. See question 3.
+the whole stage, and a Rattle front with a TypeScript worker behind it would still be TypeScript. **It stays as it is,** and
+say so on the public list, as software that runs in a rented home and not on Charter's servers. See decision 3.
 
 ## What is reused
 
@@ -357,8 +371,8 @@ address or its files, and those are the same for both. Only the commands need th
   commands are Rattle.
 - Every running grant and allowance has had an hour paid through the new programs, and one pull and one refund have settled on Base.
 - One pitch was judged, one post and one reply were made, and `stop` and `/pause` were used once each, live.
-- The public list and texts name what is still TypeScript: the three key programs, the collector on the hosts, and the fit measurement, if
-  it stays. Nothing says "built on Rattle", "all" or "100%". Drew sees the text first.
+- The public list and texts name what is still TypeScript: the three key programs, the collector on the hosts, and the fit
+  measurement. Nothing says "built on Rattle", "all" or "100%". Drew sees the text first.
 
 The TypeScript versions stay in the repo and on the server as the way back until Drew says otherwise. Stage 6 then has the three key
 programs with their books, and the collector.
@@ -379,17 +393,3 @@ programs with their books, and the collector.
 - How crates are split, thread use within the rules on locks, exact limits by measuring, and the form of the two books.
 - Whether the two programs of a service share a container.
 - The order of work inside a step.
-
-## Questions for Drew
-
-1. **One key program for each wallet until stage 6?** Recommended: yes. The other ways are one for all wallets, or leaving both services
-   whole until stage 6.
-2. **Fund, allowance service, commands, X account, resident, in that order?** Recommended: yes. The other way is the bots first.
-3. **The fit measurement can't move whole. Leave it TypeScript and list it openly, or stop selling it?** Recommended: leave it. This also
-   settles a wording: a rented home, even ours, then doesn't count as one of Charter's servers in the finish line. The resident moves in any
-   case, if its trial works.
-4. **May the Rattle programs open the keys that are not a wallet's** (Gemini, X, Telegram, Moltbook, the tokens for the door)? Recommended:
-   yes. Only wallet keys wait for stage 6.
-5. **Freeze each service's TypeScript, but for money and safety, while its Rattle version is built?** Recommended: yes, one service at a
-   time.
-6. **A rehearsal with new wallets, at most 2 USDC and a little ETH?** Recommended: yes in principle. It gets its own yes on the day.
