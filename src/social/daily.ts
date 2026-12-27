@@ -100,7 +100,7 @@ export async function dailyTick(deps: LoopDeps): Promise<void> {
     return;
   }
   const excluded = new Set([...deps.cfg.firstParty, ...deps.cfg.probes]);
-  const facts = buildFactSheet({ src, offers, factsMd: files.factsMd, optins: files.optins, siteUrl: deps.cfg.siteUrl, now, excludePayers: excluded, floors: deps.cfg.floors, bounties: await liveBounties(deps) });
+  const facts = buildFactSheet({ src, offers, factsMd: files.factsMd, optins: files.optins, siteUrl: deps.cfg.siteUrl, now, excludePayers: excluded, floors: deps.cfg.floors, bounties: await liveBounties(deps, files.factsMd) });
   const yesterday = yesterdayFacts(src, excluded, now, deps.cfg.floors);
   facts.facts.push(...yesterday);
 

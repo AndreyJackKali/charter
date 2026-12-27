@@ -1022,3 +1022,15 @@ test('the daily post is about the open bounties on their line, and passes over i
     assert.equal(t.state.get().daily.topic, topic);
   }
 });
+
+test('with no bounty line in facts.md the door is not asked for bounties', async () => {
+  const model = dailyModel(['I rent machines by the hour.']);
+  const t = setup({ model, files: withFacts });
+  let asked = 0;
+  t.deps.bounties = () => { asked++; return new Promise(() => undefined); };
+  t.clock.now = Date.UTC(2026, 11, 28, DAILY_HOUR);
+  t.beat();
+  await dailyTick(t.deps);
+  assert.equal(asked, 0);
+  assert.equal(t.x.posts.length, 1);
+});

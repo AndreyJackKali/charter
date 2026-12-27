@@ -87,6 +87,7 @@ function factText(b: LiveBounty, all: LiveBounties, now: number): string {
 
 /** A facts.md line that is only this stands for the bounties open now. */
 export const BOUNTY_MARK = '{{bounties}}';
+export const hasBountyMark = (factsMd: string): boolean => factsMd.split('\n').some((l) => l.trim() === BOUNTY_MARK);
 
 /** The one line the mark stands for, or undefined when none can be started or the door did not answer. */
 export function openLine(all: LiveBounties | undefined, siteUrl: string, now: number): string | undefined {

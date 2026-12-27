@@ -218,7 +218,7 @@ export async function eventTick(deps: LoopDeps): Promise<void> {
         return;
       }
     }
-    const facts = buildFactSheet({ event: e, src, offers, factsMd: files.factsMd, optins: files.optins, siteUrl: deps.cfg.siteUrl, now, excludePayers, floors: deps.cfg.floors, bounties: await liveBounties(deps) });
+    const facts = buildFactSheet({ event: e, src, offers, factsMd: files.factsMd, optins: files.optins, siteUrl: deps.cfg.siteUrl, now, excludePayers, floors: deps.cfg.floors, bounties: await liveBounties(deps, files.factsMd) });
     if (e.kind === 'renter_opened') {
       const n = outsideLeaseOrdinal(src, excludePayers, e.leaseId);
       // The ordinal is the outside-lease count, so it obeys the same public floor as totals:leases.
@@ -439,7 +439,7 @@ export async function weeklyTick(deps: LoopDeps): Promise<void> {
     await alertHourly(deps, 'weekly_offers', `weekly summary waits: no offers: ${msg(e)}`, now);
     return;
   }
-  const facts = buildFactSheet({ src, offers, factsMd: files.factsMd, optins: files.optins, siteUrl: deps.cfg.siteUrl, now, excludePayers: excluded, floors: deps.cfg.floors, bounties: await liveBounties(deps) });
+  const facts = buildFactSheet({ src, offers, factsMd: files.factsMd, optins: files.optins, siteUrl: deps.cfg.siteUrl, now, excludePayers: excluded, floors: deps.cfg.floors, bounties: await liveBounties(deps, files.factsMd) });
   facts.facts.push({ id: 'week:hours', text: `Hours paid by outside renters this week: ${weekHours}.` });
 
   const composed = await compose(
