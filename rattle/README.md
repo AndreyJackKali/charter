@@ -728,7 +728,7 @@ No total goes down, each tick that is accepted adds one price, all is collected 
 
 A tick that was credited and not charged when the host was killed stays credited. A next try for the same tick finds it there (`"duplicate": true`), and is charged. **The door makes no such try after a dropped
 answer**: it takes the interval as possibly paid, books the loss, never sends that index again and stops the lease. It answers the renter of a tick that a host calls a duplicate with 409, and books what that cost as a loss
-too (`tick` in `src/door/host-http.ts`, `payHostTick` in `src/door/server.ts`). So here a duplicate is paid for only when a try was refused with nothing charged.
+too (`tick` in `src/door/pay/tick.ts`, `payHostTick` in `src/door/server.ts`). So here a duplicate is paid for only when a try was refused with nothing charged.
 
 ### A whole host
 
