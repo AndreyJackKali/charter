@@ -58,6 +58,11 @@ function ending(t: Until): { stops: (() => Promise<void>)[]; folders: string[] }
   return it;
 }
 
+/** Has this end before the folders go. */
+export function stopFirst(t: Until, stop: () => Promise<void>): void {
+  ending(t).stops.push(stop);
+}
+
 /** A folder of its own, which goes at the end. */
 export function folder(t: Until): string {
   const dir = mkdtempSync(join(tmpdir(), 'charter-pages-'));

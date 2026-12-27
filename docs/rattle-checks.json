@@ -245,6 +245,14 @@
     "doesNotSay": "Rattle has not checked this rule; the tests of the host are the only check."
   },
   {
+    "id": "website-files",
+    "rule": "The website's files are served by a Rattle program.",
+    "state": "rattle",
+    "source": "rattle/door/src/pages.rt",
+    "says": "A small Rattle program answers requests for the pages of this website. If it does not answer, the door's TypeScript serves the same files.",
+    "doesNotSay": "Rattle has not checked which answer a request gets; the tests of the program are the only check of that. It handles no payments and holds no keys."
+  },
+  {
     "id": "host-collecting",
     "rule": "Collecting a host's earnings.",
     "state": "typescript",

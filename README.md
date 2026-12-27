@@ -15,11 +15,11 @@ address.
 **All in on Rattle, money first.** [Rattle](https://github.com/anthropics/rattle) is a Rust-like language whose
 programs carry machine-checked proofs, and Charter is moving its server code to it. In charge now: a small Rattle
 program, [`core/`](core/README.md), beside the TypeScript money rules. When Charter's door pays a host it signs only if both give the
-same number. The host program on Charter's own servers now runs on Rattle ([`rattle/`](rattle/README.md)). The door, the other
-services and signing are still TypeScript, including the small program that collects a host's earnings. A host run by
-someone else may still run the TypeScript version. `web/` and the tools that
-run on a renter's own machine stay TypeScript. Which rules Rattle has checked, and what each check leaves out:
-https://charterhome.dev/rattle. Rattle is a research preview whose authors say not to use it in production, and
+same number. The host program on Charter's own servers now runs on Rattle ([`rattle/`](rattle/README.md)), and so does the
+program that serves the website. The door's API, the other services and signing are still TypeScript, including the small
+program that collects a host's earnings. A host run by someone else may still run the TypeScript version. The code in
+`web/`, which runs in the browser, and the tools that run on a renter's own machine stay TypeScript. Which rules Rattle
+has checked, and what each check leaves out: https://charterhome.dev/rattle. Rattle is a research preview whose authors say not to use it in production, and
 Charter is not affiliated with Anthropic.
 
 **Rent a home with Rattle in it.** On a host whose offer lists `charter-rattle-home`, a home comes with the toolchain

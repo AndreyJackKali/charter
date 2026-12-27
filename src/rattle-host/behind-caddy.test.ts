@@ -41,7 +41,6 @@ async function behindCaddy(t: TestContext, change: (site: string) => string = (i
 
   const hostPort = w.port;
   const [port, dir] = [await freePort(), mkdtempSync(join(tmpdir(), 'host-caddy-'))];
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   // With no TLS, so that no certificate is made.
   writeFileSync(join(dir, 'Caddyfile'), `{
   admin off
@@ -54,7 +53,13 @@ async function behindCaddy(t: TestContext, change: (site: string) => string = (i
 ${change(siteOf()).replace('$HOST_NAME {', `http://127.0.0.1:${port} {\n\tbind 127.0.0.1`).replace('$HOST_PORT', String(w.port))}
 `);
   const child = spawn(caddy()!, ['run', '--config', join(dir, 'Caddyfile'), '--adapter', 'caddyfile'], { stdio: 'ignore', env: { ...process.env, HOME: dir, XDG_DATA_HOME: dir, XDG_CONFIG_HOME: dir } });
-  t.after(() => child.kill('SIGKILL'));
+  const ended = once(child, 'close');
+  // It writes to its folder while it runs, so that goes once it has ended.
+  t.after(async () => {
+    child.kill('SIGKILL');
+    await ended;
+    rmSync(dir, { recursive: true, force: true });
+  });
   // `World` calls the port that this names, so from here on `w.port` is Caddy's.
   w.env.CHARTER_HOST_PORT = String(port);
   await w.until('Caddy answers', () => fetch(`http://127.0.0.1:${port}/v1/health`).then((r) => r.ok, () => false));
@@ -80,13 +85,16 @@ function hold(session: ClientHttp2Session, n: number, size: number, hasLength: b
   return all;
 }
 
-/** A paid tick, and what it took. */
+/**
+ * A paid tick that strangers did not keep out. Without `request_buffers` in the site they take every place of the host, and this is a 503 for "capacity" at once. The time is for a tick that
+ * would wait for them. It has room, as a machine with much else to do has taken 3.8 s for one that nobody kept out.
+ */
 async function paidTick(w: World, id: string, index: number, what: string): Promise<void> {
   const from = performance.now();
   const { status, json } = await w.tick(id, index);
   const ms = Math.round(performance.now() - from);
   assert.equal(status, 200, `${what}: ${JSON.stringify(json)}`);
-  assert.ok(ms < 2_000, `${what}: ${ms} ms`);
+  assert.ok(ms < 8_000, `${what}: ${ms} ms`);
 }
 
 test('strangers with 200 requests that do not end keep no tick of the door out', { skip, timeout: 120_000 }, async (t) => {

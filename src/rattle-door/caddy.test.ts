@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { coreRunsHere } from '../door/test-core.js';
 import { caddy, freePort } from '../rattle-base/serve.js';
 import { everyFile, filesOf } from './compare.js';
-import { folder, ran, REAL, startDoor, startPages, website, type Running } from './programs.js';
+import { folder, ran, REAL, startDoor, startPages, stopFirst, website, type Running } from './programs.js';
 
 const skip = coreRunsHere() || (caddy() ? false : 'there is no caddy in PATH or CADDY');
 const SNIPPET = readFileSync(new URL('../../deploy/door/Caddy.snippet', import.meta.url), 'utf8');
@@ -49,7 +49,12 @@ async function startCaddy(t: Until, pages: string, door: string): Promise<number
   const child = spawn(caddy()!, ['run', '--config', join(dir, 'Caddyfile'), '--adapter', 'caddyfile'], { stdio: ['ignore', 'ignore', 'pipe'], env: { HOME: dir, XDG_DATA_HOME: dir, XDG_CONFIG_HOME: dir } });
   let said = '';
   child.stderr.on('data', (part: Buffer) => { said += part.toString(); });
-  t.after(() => child.kill('SIGKILL'));
+  const ended = once(child, 'close');
+  // It writes to its folder while it runs.
+  stopFirst(t, async () => {
+    child.kill('SIGKILL');
+    await ended;
+  });
   for (let n = 0; ; n++) {
     const isOpen = await new Promise<boolean>((resolve) => {
       const socket = connect(port, '127.0.0.1', () => { socket.destroy(); resolve(true); }).on('error', () => resolve(false));
@@ -62,10 +67,13 @@ async function startCaddy(t: Until, pages: string, door: string): Promise<number
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
 
-/** The door's stand-in. It says that it is the door, and what it was asked, after this time. */
+/** The door's stand-in. It says that it is the door, and what it was asked, once it has the whole request, and after this time. An answer before the end of a body that is too long
+ * could reach the visitor in the place of Caddy's 413. */
 async function standIn(t: Until, ms = 0): Promise<string> {
   const server = createServer(async (req, res) => {
     req.resume();
+    const isWhole = await new Promise<boolean>((resolve) => { req.on('end', () => resolve(true)).on('close', () => resolve(false)); });
+    if (!isWhole) return;
     if (ms > 0) await sleep(ms);
     res.writeHead(200, { 'content-type': 'text/plain', 'x-who': 'door', 'x-asked': `${req.method} ${req.url}`, server: 'door' }).end('the door');
   }).listen(0, '127.0.0.1');
