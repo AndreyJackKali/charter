@@ -187,8 +187,8 @@ One writer for each file, as in 4b. Today each service keeps schedule and money 
   leaves the rest of the file alone. From B or D the way back is only the TypeScript service, on the same key program. `export` could follow
   after that.
 - Every service and every key program takes the lock that the door has since stage 4a, on a file in its own data folder, so that the
-  TypeScript and the Rattle version never both run. The allowance service's `loop.lock` stays beside it for as long as an older version
-  could come back.
+  TypeScript and the Rattle version never both run. The `loop.lock` of the fund and the allowance service stays beside it for as long as an
+  older version could come back.
 - The new files go into `charter-backup-stream.sh` in the same change.
 
 ### The fund in Rattle
