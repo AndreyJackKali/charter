@@ -1,6 +1,7 @@
 // One biller loop per data dir. Two loops on one state.json would each book the same pulls to credit and
 // refund pooled money, so the loop takes loop.lock (created with `wx`) before its first cycle and holds it
-// until it exits. The operator's commands (stop, status, resolve-refund) never take it.
+// until it exits. The operator's commands (stop, status, resolve-refund) never take it. The grant fund's
+// loop takes the same lock in its own data dir (src/fund/main.ts).
 //
 // The lock names the process (pid) and the machine or container it runs in (hostname). Inside one container
 // a live pid means a loop is running; a pid that is gone, or our own pid (the container restarted and this is
@@ -86,10 +87,14 @@ function staleWhy(file: string, b: Body | undefined, w: LockWho): string | undef
   return w.now() - b.at > LOCK_STALE_MS ? `its holder on ${b.host} has not beaten for over ${LOCK_STALE_MS / 60_000} minutes` : undefined;
 }
 
-function lockHeldError(file: string, b: Body | undefined): LockHeld {
+/** What the refusal says of the loop that holds the lock. */
+export interface LoopWords { name: string; harm: string; commands: string }
+const BILLER: LoopWords = { name: 'biller', harm: 'book the same pulls twice', commands: 'stop, status, resolve-refund' };
+
+function lockHeldError(file: string, b: Body | undefined, l: LoopWords): LockHeld {
   return new LockHeld(
-    `another biller loop holds ${file} (pid ${b?.pid ?? '?'} on ${b?.host ?? '?'}); two loops would book the same pulls twice, so this one does not run. `
-    + `Use the commands (stop, status, resolve-refund), which take no lock. If no loop is running, remove ${file}.`,
+    `another ${l.name} loop holds ${file} (pid ${b?.pid ?? '?'} on ${b?.host ?? '?'}); two loops would ${l.harm}, so this one does not run. `
+    + `Use the commands (${l.commands}), which take no lock. If no loop is running, remove ${file}.`,
   );
 }
 
@@ -97,7 +102,7 @@ function lockHeldError(file: string, b: Body | undefined): LockHeld {
  * Takes the data dir's loop lock, taking over a stale one. Throws LockHeld when a live loop holds it.
  * `log` hears about a takeover.
  */
-export function takeLock(dir: string, w: LockWho = defaultWho(), log: (msg: string) => void = () => {}): HeldLock {
+export function takeLock(dir: string, w: LockWho = defaultWho(), log: (msg: string) => void = () => {}, loop: LoopWords = BILLER): HeldLock {
   const file = join(dir, LOCK_FILE);
   const nonce = randomBytes(8).toString('hex');
   const body = (): string => JSON.stringify({ pid: w.pid, host: w.host, nonce, at: w.now() } satisfies Body);
@@ -107,11 +112,11 @@ export function takeLock(dir: string, w: LockWho = defaultWho(), log: (msg: stri
       break;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-      if (i === 1) throw lockHeldError(file, read(file));
+      if (i === 1) throw lockHeldError(file, read(file), loop);
     }
     const b = read(file);
     const why = staleWhy(file, b, w);
-    if (why === undefined) throw lockHeldError(file, b);
+    if (why === undefined) throw lockHeldError(file, b, loop);
     log(`taking over a stale loop lock (${why})`);
     try {
       unlinkSync(file);
