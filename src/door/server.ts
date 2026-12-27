@@ -18,7 +18,7 @@ import { DeadlinePassedError, SendTimeoutError } from '../errors.js';
 import { socialView, type SocialOptin } from './optin-codes.js';
 import { offerOfSnapshot, snapshotOffer, type DoorLedger, type LeaseOutcome, type LossKind } from './ledger.js';
 import type { LateAnswer, LateQuestion } from './late-settle.js';
-import { CapitalCapError, DepositPendingError, DepositTimeoutError, MAX_OUTPUT_PARTS, NotCheckedError } from './host-http.js';
+import { CapitalCapError, DepositPendingError, DepositTimeoutError, MAX_OUTPUT_PARTS, NotCheckedError, TickAlreadyPaidError } from './host-http.js';
 import type { FloorCore, TimeoutCore } from './core-shadow.js';
 import { askAbout, floorFields, floorOf, floorQuestion, floorVerdict, paidTimeShown, showsAsleep, shownLease, type FloorQuestion } from './floor-rule.js';
 import { readAsleep } from './sleep-record.js';
@@ -1299,6 +1299,7 @@ export function doorApp(deps: DoorDeps): express.Express {
           outcome(id, 'host_failed');
         }
         ledger.stop(id);
+        api.booked?.(id, index);
         return void res.status(409).json({ error: 'duplicate', ...extra });
       }
       const unpaidRec = ledger.get(id)!;
@@ -1308,6 +1309,7 @@ export function doorApp(deps: DoorDeps): express.Express {
       const resting = last !== undefined && showsAsleep(last, counted, at);
       const paidThrough = paidTimeShown(counted, t.paidThrough, at, resting);
       ledger.hostTick(id, now(), paidThrough);
+      api.booked?.(id, index);
       // A home's disk is on the host its first paid tick reached: renewals and re-opens go there.
       const rec = ledger.get(id)!;
       // The money has moved, so the renter is answered whatever charter-core says; the next read of the lease waits for its yes.
@@ -1328,7 +1330,7 @@ export function doorApp(deps: DoorDeps): express.Express {
       if (!over && !(e instanceof DepositTimeoutError)) outcome(id, 'host_failed');
       // A host that answered, even with an error, took the door's money. It will not be paid again.
       // A send that timed out may have been paid, though nothing was counted.
-      const lost = e instanceof SendTimeoutError ? offer.tickPrice : api.spent() - before;
+      const lost = e instanceof SendTimeoutError ? (e.cost ?? offer.tickPrice) : api.spent() - before;
       if (lost > 0n) {
         // A host's first deposit timeout in a UTC day is the door's own wait: door spend, credited back if the
         // deposit lapses unlanded, while all hosts' such spend that day stays within its sub-cap. A second one that
@@ -1341,7 +1343,12 @@ export function doorApp(deps: DoorDeps): express.Express {
           else hostRefused(id, lost, payer);
         }
         ledger.stop(id);
+      } else if (e instanceof SendTimeoutError || (e as Error).cause instanceof TickAlreadyPaidError) {
+        // The tick has had its price, and that is booked already: it is not paid again.
+        ledger.stop(id);
       }
+      // After the ledger, never before it: a cost that is not in there yet is asked for again.
+      api.booked?.(id, index);
       if (over) return void res.status(409).json({ error: (e as HostError).error, ...extra });
       res.status(502).json({ error: hostMessage(e), ...extra });
     }

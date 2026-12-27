@@ -118,6 +118,16 @@ export function utcDay(at: number): string {
   return new Date(at).toISOString().slice(0, 10);
 }
 
+/** The leases of a ledger file's text. */
+export function leasesIn(raw: string): DoorLease[] {
+  return (JSON.parse(raw) as Array<Stored & Partial<Pick<DoorLease, 'nextIndex' | 'hostReads'>>>).map((s) => ({
+    ...s,
+    losses: BigInt(s.losses),
+    nextIndex: s.nextIndex ?? s.ticksPaidToHost,
+    hostReads: s.hostReads ?? 0,
+  }));
+}
+
 /** The door's books: a JSON file, rewritten whole through a temp file and a rename. */
 export class DoorLedger {
   private readonly leases = new Map<string, DoorLease>();
@@ -137,7 +147,7 @@ export class DoorLedger {
   /** Door spend no renter paid for (opens, free reads, losses the host is not to blame for) in one UTC day. */
   private unpaid: { day: string; micro: Micro } = { day: '', micro: 0n };
   /** host_refused losses per hostId in one UTC day: each host's own budget, apart from `unpaid`. */
-  private hostLoss: { day: string; hosts: Map<string, Micro> } = { day: '', hosts: new Map() };
+  private hostLoss: { day: string; hosts: Map<string, Micro>; event?: number } = { day: '', hosts: new Map() };
   /**
    * Deposit timeouts per hostId in one UTC day (the first is door spend, later ones count against the host), and
    * the door-wide `deposit_timeout` spend that day (held under the door's sub-cap).
@@ -170,11 +180,11 @@ export class DoorLedger {
     }
     const hostLoss = readIfThere(this.hostLossFile);
     if (hostLoss !== undefined) {
-      const h = JSON.parse(hostLoss) as { day?: unknown; hosts?: Record<string, unknown> };
+      const h = JSON.parse(hostLoss) as { day?: unknown; hosts?: Record<string, unknown>; event?: unknown };
       if (typeof h.day === 'string' && h.hosts && typeof h.hosts === 'object') {
         const hosts = new Map<string, Micro>();
         for (const [id, v] of Object.entries(h.hosts)) if (typeof v === 'string' && /^\d+$/.test(v)) hosts.set(id, BigInt(v));
-        this.hostLoss = { day: h.day, hosts };
+        this.hostLoss = { day: h.day, hosts, ...(Number.isSafeInteger(h.event) ? { event: h.event as number } : {}) };
       }
     }
     const unpaid = readIfThere(this.unpaidFile);
@@ -184,13 +194,8 @@ export class DoorLedger {
     }
     const raw = readIfThere(file);
     if (raw !== undefined) {
-      for (const s of JSON.parse(raw) as Array<Stored & Partial<Pick<DoorLease, 'nextIndex' | 'hostReads'>>>) {
-        this.leases.set(s.leaseId, {
-          ...s,
-          losses: BigInt(s.losses),
-          nextIndex: s.nextIndex ?? s.ticksPaidToHost,
-          hostReads: s.hostReads ?? 0,
-        });
+      for (const s of leasesIn(raw)) {
+        this.leases.set(s.leaseId, s);
         if (s.lossKind === 'settle_failed' && s.payer) this.lossPayers.set(s.payer, Math.max(this.lossPayers.get(s.payer) ?? 0, s.lossAt ?? 0));
       }
     }
@@ -435,16 +440,32 @@ export class DoorLedger {
     return this.hostLoss.day === utcDay(at) ? (this.hostLoss.hosts.get(hostId) ?? 0n) : 0n;
   }
 
+  /**
+   * The chain has `amount` more on a channel of this host than was booked: a host_refused loss of that host's day, on no lease. `event`: its number in
+   * the key program's log (docs/ops.md), and one that is not above the last one taken counts nothing.
+   */
+  hostClaimed(hostId: string, amount: Micro, at: number, event?: number): void {
+    if (event !== undefined && event <= (this.hostLoss.event ?? 0)) return;
+    // Of a day that is over, there is nothing left to count.
+    if (utcDay(at) >= this.hostLoss.day) this.addHostLoss(hostId, amount, at, event);
+    else if (event !== undefined) this.saveHostLoss({ ...this.hostLoss, event });
+  }
+
   /** Adds a host_refused loss to that host's UTC day of `at`. Kept across a restart. */
-  private addHostLoss(hostId: string, amount: Micro, at: number): void {
+  private addHostLoss(hostId: string, amount: Micro, at: number, event = this.hostLoss.event): void {
     if (amount <= 0n) return;
     const day = utcDay(at);
-    if (this.hostLoss.day !== day) this.hostLoss = { day, hosts: new Map() };
-    this.hostLoss.hosts.set(hostId, (this.hostLoss.hosts.get(hostId) ?? 0n) + amount);
+    const hosts = new Map(this.hostLoss.day === day ? this.hostLoss.hosts : []);
+    hosts.set(hostId, (hosts.get(hostId) ?? 0n) + amount);
+    this.saveHostLoss({ day, hosts, ...(event === undefined ? {} : { event }) });
+  }
+
+  private saveHostLoss(next: { day: string; hosts: Map<string, Micro>; event?: number }): void {
+    this.hostLoss = next;
     const rows = Object.fromEntries([...this.hostLoss.hosts].map(([k, v]) => [k, v.toString()]));
     mkdirSync(dirname(this.hostLossFile), { recursive: true, mode: 0o700 });
     const tmp = `${this.hostLossFile}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ day, hosts: rows }), { mode: 0o600 });
+    writeFileSync(tmp, JSON.stringify({ day: next.day, hosts: rows, ...(next.event === undefined ? {} : { event: next.event }) }), { mode: 0o600 });
     renameSync(tmp, this.hostLossFile);
   }
 

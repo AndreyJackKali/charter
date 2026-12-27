@@ -124,6 +124,17 @@ back); the running door picks it up and withdraws the host's channels once no le
 | `CHARTER_BOUNTIES_OPEN_AT` | no | off | When the bounties board opens, an ISO time. Unset: no `/v1/bounties` routes. |
 | `CHARTER_RECURRING_BOUNTIES` | no | off | Recurring bounties that are on: `<id>@<ISO time>`, comma separated, each time a UTC midnight its first period starts. Needs `CHARTER_BOUNTIES_OPEN_AT`. See docs/ops.md, "Recurring bounties". |
 
+`charter-door keys` starts the key program ("The key program" in docs/ops.md): it holds the door's keys and pays hosts for a door that
+holds none, which asks it over a Unix socket. It reads these settings of the table above, by the same names and defaults: `CHARTER_DATA_DIR`,
+`CHARTER_DOOR_PAYER_KEY_FILE`, `CHARTER_CLAIM_KEY_FILE`, `CHARTER_HOST_CHANNEL_DIR`, `BASE_RPC_URL`, `X402_FACILITATOR_URL`,
+`CHARTER_PROBE_MAX_TICK`, `CHARTER_LARGE_HOSTS`, the four deposit settings and caps, `CHARTER_SWEEP_TO`, `CHARTER_SWEEP_KEEP`, `CHARTER_REFERRAL_BPS`,
+`CHARTER_REFERRAL_MIN_PAYOUT`, `CHARTER_REFERRAL_DAILY_CAP`, `CHARTER_REFERRAL_KEEP`, and `CHARTER_CORE` with `_RANGES`, `_DEPOSIT`, `_CAPITAL`,
+`_REFERRAL` and `_SWEEP`. With `CHARTER_CDP_KEY_FILE` it also makes the word that Coinbase's facilitator asks for. Kinds 4 and 13 of `charter-core` are the door's own to ask. One setting is only its own:
+
+| variable | required | default | what it is |
+| --- | --- | --- | --- |
+| `CHARTER_KEYS_SOCKET` | no | `/run/charter-keys/keys.sock` | The Unix socket it answers on, made with mode 600: the door has to run as the same user. |
+
 Fixed, not configurable: 10 host registrations (`POST /v1/hosts`) an hour per IP and 1 per host URL; 10 opens an hour per IP and 30 across all IPs; 120 GETs a minute per IP on
 `/v1/leases/*`; 30 tick POSTs a minute per IP; at most 500000 micro-USDC a UTC day of door spend no
 renter paid for (opens, free reads, the status read before each tick, losses a renter's payment caused), past which opens,

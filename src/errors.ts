@@ -11,6 +11,8 @@ export class DeadlinePassedError extends Error {
 
 /** A send that got no answer in time. It may or may not have been paid. */
 export class SendTimeoutError extends Error {
+  /** What it is booked at, in micro-USDC, when that is known here: less than the price when a part was booked before. */
+  cost?: bigint;
   constructor() {
     super('send timed out');
     this.name = 'SendTimeoutError';

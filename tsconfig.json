@@ -13,5 +13,5 @@
     "types": ["node"]
   },
   "include": ["src/**/*.ts"],
-  "exclude": ["src/**/*.test.ts", "src/tenant/test-host.ts", "src/door/test-core.ts", "src/rattle-base"]
+  "exclude": ["src/**/*.test.ts", "src/tenant/test-host.ts", "src/door/test-core.ts", "src/door/pay/test-host.ts", "src/door/keys/test-*.ts", "src/rattle-base"]
 }

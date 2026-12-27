@@ -179,7 +179,8 @@ export class HostRegistry {
   private firstProbes = { day: '', count: 0 };
   private dropsSeen = '';
 
-  constructor(private readonly file: string) {
+  /** `readOnly`: for a reader beside the door, the file's one writer. What it changes here stays in memory. */
+  constructor(private readonly file: string, private readonly o: { readOnly?: boolean } = {}) {
     let raw: string;
     try {
       raw = readFileSync(file, 'utf8');
@@ -386,6 +387,7 @@ export class HostRegistry {
   }
 
   private save(): void {
+    if (this.o.readOnly) return;
     const s: Stored = { hosts: [...this.hosts.values()], homes: Object.fromEntries(this.homes), firstProbes: this.firstProbes };
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
     const tmp = `${this.file}.tmp`;
@@ -405,7 +407,7 @@ const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
  * host's channels. No side effects.
  */
 export function capitalAllocator(o: {
-  registry: HostRegistry;
+  registry: Pick<HostRegistry, 'get' | 'all'>;
   locked: AtRisk;
   probeDeposit: bigint;
   hostDeposit: bigint;
@@ -452,25 +454,37 @@ export const IDLE_WITHDRAW_MS = 7 * 86_400_000;
 export const REAP_EVERY_MS = 3_600_000;
 
 export interface ReaperDeps {
-  registry: HostRegistry;
+  registry: Pick<HostRegistry, 'all'>;
   payer: {
     channels(hostId: string): Promise<DoorChannel[]>;
     resync(hostId: string, channelId: string): Promise<void>;
+    /** Every channel id the door's files name for this host, also one that `channels` leaves out. Unset: those of `channels`. Throws when what names them does not read. */
+    knownChannels?(hostId: string): Promise<string[]>;
     /** The channel the host's pinned config names; undefined before the door first funded it. */
     pinnedChannel(hostId: string): Promise<string | undefined>;
     /** Channels of the host the reaper asked to withdraw and has not cleared: the door pays nothing through them. */
     withdrawing(hostId: string): Promise<string[]>;
     markWithdrawing(hostId: string, channelId: string): Promise<void>;
     clearWithdrawing(hostId: string, channelId: string): Promise<void>;
+    /** A signed deposit may still land with this host. Unset, or with no `capital.deposited`: nothing is released for a host in use. */
+    depositMayLand?(hostId: string): Promise<boolean>;
   };
   chain: ChannelChain;
-  capital: Pick<CapitalBook, 'locked' | 'withdrawn'>;
+  /** `locked`: at risk. `deposited`: put into the host's channels and not taken back, whatever it charged. */
+  capital: Pick<CapitalBook, 'locked' | 'withdrawn'> & { deposited?: (hostId: string) => bigint };
   /** Epoch ms of the host's newest lease or probe; undefined when it never had one. */
   lastLeaseAt: (hostId: string) => number | undefined;
   /** A lease still ticks on the host (leasesTicking): a dropped host is not withdrawn under it. */
   ticking: (hostId: string) => boolean;
   now: () => number;
   log: (msg: string) => void;
+  /**
+   * By host in use, how much the last round found in none of its channels: it is released once two rounds in a row show it. Kept by the owner of the rounds.
+   * Unset: nothing is released for a host in use.
+   */
+  cameBack?: Map<string, bigint>;
+  /** Unset: any host may be found due. Set: only these. */
+  only?: ReadonlySet<string>;
 }
 
 const bigMax = (a: bigint, b: bigint): bigint => (a > b ? a : b);
@@ -508,10 +522,17 @@ export function leasesTicking(leases: DoorLease[], hostId: string, now: number):
  * for it is released. A channel that is not the one the host's pinned config names (an old config's) is withdrawn
  * the same way even while its host is active, and what its withdrawal brings back is released as it lands. A
  * channel the reaper asked to withdraw is marked (the door pays nothing through it) until its withdrawal is
- * finalized and its record resynced. The door's record of a channel follows the chain after its balance moved. A channel id kept
- * under more than one host is never touched: whose it is cannot be told.
+ * finalized and its record resynced. For a host that is not due, what it gave back itself is released: what was deposited and is in
+ * none of its channels any more. What it claimed stays in a channel's balance, so that is never part of it; and while a deposit may
+ * still land, or was signed during the round, nothing is. Two rounds in a row have to show it, and the smaller amount counts: one
+ * reader of the chain may be behind. While the door knows of a channel of a host that was not read, neither release is made. The
+ * door's record of a channel follows the chain after its balance moved. A channel id kept under more than one host is never touched:
+ * whose it is cannot be told.
  */
 export async function reapChannels(d: ReaperDeps): Promise<void> {
+  // Taken out first: a round that does not get to a host is no look at it, and the next one counts from the start.
+  const lastRound = new Map(d.cameBack);
+  d.cameBack?.clear();
   const hosts = d.registry.all();
   const byHost = new Map<string, DoorChannel[]>();
   const owners = new Map<string, number>();
@@ -522,19 +543,33 @@ export async function reapChannels(d: ReaperDeps): Promise<void> {
   }
   for (const r of hosts) {
     const channels = byHost.get(r.hostId)!;
+    const before = lastRound.get(r.hostId);
     if (channels.length === 0) continue;
     const last = d.lastLeaseAt(r.hostId) ?? r.registeredAt;
     const idle = d.now() - last >= IDLE_WITHDRAW_MS;
-    const due = (r.state === 'dropped' || idle) && !d.ticking(r.hostId);
+    const due = (r.state === 'dropped' || idle) && !d.ticking(r.hostId) && d.only?.has(r.hostId) !== false;
     const pinned = await d.payer.pinnedChannel(r.hostId);
     const marked = new Set(await d.payer.withdrawing(r.hostId));
+    // Asked in this order: a deposit signed after `deposited` was read shows as a difference at the end.
+    // Not without the channel that is paid through now: the config that names it may be lost.
+    let deposited = due || !channels.some((c) => c.channelId === pinned) ? undefined : d.capital.deposited?.(r.hostId);
+    if (deposited !== undefined && (await d.payer.depositMayLand?.(r.hostId).catch(() => true)) !== false) deposited = undefined;
+    let inChannels = 0n;
     let empty = true;
+    const read = new Set<string>(channels.map((c) => c.channelId));
+    const known = await d.payer.knownChannels?.(r.hostId).catch(() => undefined);
+    if (d.payer.knownChannels && !known?.every((id) => read.has(id))) {
+      empty = false;
+      deposited = undefined;
+      if (d.capital.locked(r.hostId) > 0n) d.log(`host ${r.url}: a channel of it is known and was not read; nothing is released`);
+    }
     for (const c of channels) {
       // Not the channel the door pays this host through now: nothing will be paid into it again.
       const stale = pinned !== undefined && c.channelId !== pinned;
       const withdraw = due || stale;
       if (owners.get(c.channelId)! > 1) {
         empty = false;
+        deposited = undefined;
         d.log(`channel ${c.channelId} is kept under more than one host; left alone`);
         continue;
       }
@@ -546,10 +581,14 @@ export async function reapChannels(d: ReaperDeps): Promise<void> {
           const after = await d.chain.state(c.channelId);
           d.log(`channel ${c.channelId} of host ${r.url}: withdrawal finalized, ${s.balance - after.balance} micro-USDC back`);
           // A due host's capital is released below, once all its channels are empty; an active host's as it lands.
-          if (stale && !due && s.balance > after.balance) d.capital.withdrawn(r.hostId, s.balance - after.balance);
+          if (stale && !due && s.balance > after.balance) {
+            d.capital.withdrawn(r.hostId, s.balance - after.balance);
+            deposited = undefined;
+          }
           s = after;
           finalized = true;
         }
+        inChannels += s.balance;
         // Only on a quiet channel: a busy one's record may be ahead of the chain by a deposit still landing.
         let resynced = false;
         if (s.balance !== c.balance && (withdraw || finalized)) {
@@ -577,10 +616,20 @@ export async function reapChannels(d: ReaperDeps): Promise<void> {
         }
       } catch (e) {
         empty = false;
+        deposited = undefined;
         d.log(`channel ${c.channelId} of host ${r.url}: ${errorReason(e)}`);
       }
     }
     const locked = d.capital.locked(r.hostId);
+    if (deposited !== undefined && deposited === d.capital.deposited!(r.hostId) && deposited > inChannels && locked > 0n) {
+      const shown = deposited - inChannels;
+      if (before === undefined) d.cameBack?.set(r.hostId, shown);
+      else {
+        const back = [before, shown, locked].reduce((a, b) => (a < b ? a : b));
+        d.capital.withdrawn(r.hostId, back);
+        d.log(`host ${r.url}: ${back} micro-USDC is not in its channels any more; released`);
+      }
+    }
     if (due && empty && locked > 0n) {
       d.capital.withdrawn(r.hostId, locked);
       d.log(`host ${r.url}: channels empty, ${locked} micro-USDC of door capital released`);
@@ -588,14 +637,14 @@ export async function reapChannels(d: ReaperDeps): Promise<void> {
   }
 }
 
-/** Runs reapChannels now and every REAP_EVERY_MS, never two rounds at once. Returns a stop function. */
-export function startChannelReaper(d: ReaperDeps): () => void {
+/** Runs reapChannels, or the `reap` of an owner that has rounds of its own too, now and every REAP_EVERY_MS, never two rounds at once. Returns a stop function. */
+export function startChannelReaper(d: ReaperDeps, reap: () => Promise<void> = () => reapChannels(d)): () => void {
   let busy = false;
   const round = async (): Promise<void> => {
     if (busy) return;
     busy = true;
     try {
-      await reapChannels(d);
+      await reap();
     } catch (e) {
       d.log(`channel reaper: ${errorReason(e)}`);
     } finally {

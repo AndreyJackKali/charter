@@ -467,3 +467,13 @@ test('a probing host answering busy is a failed probe that uses a first-probe sl
   assert.equal(reg.get(old)!.state, 'hidden', 'a hidden host answering busy records nothing');
   assert.equal(reg.get(old)!.probes.failed, 1);
 });
+
+test("a probe's tick is said to be booked once it has ended, however it did: no ledger has its cost", async () => {
+  for (const tickError of [undefined, new HostError(500, 'boom')]) {
+    const f = fakeHost(tickError ? { tickError } : {});
+    const told: Array<[string, number, string | undefined]> = [];
+    f.api.booked = (id, index) => void told.push([id, index, f.calls.at(-1)]);
+    await probeHost(f.api, OFFER, { nonce: NONCE, probeMaxTick: DEFAULT_PROBE_MAX_TICK, ...clock() });
+    assert.deepEqual(told, [['l1', 0, 'tick l1 0']]);
+  }
+});

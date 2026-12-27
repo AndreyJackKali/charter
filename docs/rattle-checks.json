@@ -164,7 +164,7 @@
     "id": "signing",
     "rule": "The door signs a voucher with its own key.",
     "state": "typescript",
-    "source": "src/door/host-http.ts",
+    "source": "src/door/pay/payer.ts",
     "says": "The door's own code signs each voucher with its key.",
     "doesNotSay": "Rattle has not checked the signing, and a signed voucher is not a statement that the numbers behind it are true."
   },

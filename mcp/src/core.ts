@@ -27,7 +27,7 @@ export const LEASE_ID = /^[0-9a-f]{32}$/;
 export const MAX_TEXT = 20_000;
 /**
  * The most output parts and bytes read for one lease, whatever the door says there are: the host's own output
- * bound, 8 MiB in parts of 48 KiB, so 171 parts (the door's MAX_OUTPUT_PARTS in src/door/host-http.ts).
+ * bound, 8 MiB in parts of 48 KiB, so 171 parts (the door's MAX_OUTPUT_PARTS in src/door/pay/tick.ts).
  */
 export const MAX_PARTS = 171;
 export const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
