@@ -7,7 +7,7 @@ import { countAttempt, hasLink, hourlyAlertDue, MAX_ATTEMPTS, tell } from '../so
 import { preFilter } from '../social/replies.js';
 import { StateStore, type LogRow } from '../social/state.js';
 import { MoltbookChallengeMissingError, MoltbookError, type MbPost, type MbPosted } from './moltbook.js';
-import { bountyFacts, bountyPost, type LiveBounties } from './bounties.js';
+import { bountyFacts, bountyPost, type LiveBounties } from '../social/bounties.js';
 import type { ResidentConfig } from './config.js';
 import { commentUrl, halt, REMOVED_HALT, RESIDENT_CHANNEL, scrubber, secretsOf, VERIFY_HALT, type ResidentDeps } from './replies.js';
 import { ResidentStore, type ResidentState } from './store.js';

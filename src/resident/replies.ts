@@ -7,7 +7,7 @@ import { preFilter } from '../social/replies.js';
 import type { Sources } from '../social/sources.js';
 import type { LogRow, StateStore } from '../social/state.js';
 import { HEARTBEAT_MAX_AGE_MS, type Telegram } from '../social/telegram.js';
-import { bountyFacts, type LiveBounties } from './bounties.js';
+import { bountyFacts, type LiveBounties } from '../social/bounties.js';
 import type { ResidentConfig } from './config.js';
 import { MoltbookChallengeMissingError, MoltbookError, MoltbookUnknownResultError, type MbComment, type MbPosted, type MoltbookClient } from './moltbook.js';
 import type { ResidentState, ResidentStore } from './store.js';

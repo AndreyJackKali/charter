@@ -3,7 +3,7 @@ import { impliedSeen, detectEvents, STALE_EVENT_MS, type SocialEvent } from './e
 import { buildFactSheet, PUBLIC_FLOORS, outsideHoursPaid, outsideLeaseOrdinal, type OfferLite } from './facts.js';
 import type { ConfigFiles } from './files.js';
 import { countAttempt, hourlyAlertDue, MAX_ATTEMPTS, MAX_EVENT_POSTS_DAY, publish, tell } from './publish.js';
-import { handleMention, type LoopDeps } from './replies.js';
+import { handleMention, liveBounties, type LoopDeps } from './replies.js';
 import type { Sources } from './sources.js';
 import type { LogRow, SocialState } from './state.js';
 import { HEARTBEAT_MAX_AGE_MS } from './telegram.js';
@@ -218,7 +218,7 @@ export async function eventTick(deps: LoopDeps): Promise<void> {
         return;
       }
     }
-    const facts = buildFactSheet({ event: e, src, offers, factsMd: files.factsMd, optins: files.optins, siteUrl: deps.cfg.siteUrl, now, excludePayers, floors: deps.cfg.floors });
+    const facts = buildFactSheet({ event: e, src, offers, factsMd: files.factsMd, optins: files.optins, siteUrl: deps.cfg.siteUrl, now, excludePayers, floors: deps.cfg.floors, bounties: await liveBounties(deps) });
     if (e.kind === 'renter_opened') {
       const n = outsideLeaseOrdinal(src, excludePayers, e.leaseId);
       // The ordinal is the outside-lease count, so it obeys the same public floor as totals:leases.
@@ -439,7 +439,7 @@ export async function weeklyTick(deps: LoopDeps): Promise<void> {
     await alertHourly(deps, 'weekly_offers', `weekly summary waits: no offers: ${msg(e)}`, now);
     return;
   }
-  const facts = buildFactSheet({ src, offers, factsMd: files.factsMd, optins: files.optins, siteUrl: deps.cfg.siteUrl, now, excludePayers: excluded, floors: deps.cfg.floors });
+  const facts = buildFactSheet({ src, offers, factsMd: files.factsMd, optins: files.optins, siteUrl: deps.cfg.siteUrl, now, excludePayers: excluded, floors: deps.cfg.floors, bounties: await liveBounties(deps) });
   facts.facts.push({ id: 'week:hours', text: `Hours paid by outside renters this week: ${weekHours}.` });
 
   const composed = await compose(

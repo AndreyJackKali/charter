@@ -1,6 +1,7 @@
 import { classify, compose } from './compose.js';
 import type { SocialConfig } from './config.js';
 import { hoursPaid, type SocialEvent } from './events.js';
+import type { LiveBounties } from './bounties.js';
 import { buildFactSheet, type FactSheet, type OfferLite } from './facts.js';
 import type { ConfigFiles, Optins, Rules } from './files.js';
 import { bannedWordRe } from './lint.js';
@@ -23,8 +24,15 @@ export interface LoopDeps extends PublishDeps {
   sources: () => Sources | { error: string };
   /** fetchOffers(cfg.doorUrl) */
   offers: () => Promise<OfferLite[]>;
+  /** fetchBounties(cfg.doorUrl) */
+  bounties?: () => Promise<LiveBounties>;
   /** The service's own opt-in file (state/self-optins.json). `files()` already carries it merged into `optins`. */
   selfOptins: SelfOptinStore;
+}
+
+/** The door's bounty list, or undefined when it does not answer: then nothing is said of which are open. */
+export async function liveBounties(deps: Pick<LoopDeps, 'bounties'>): Promise<LiveBounties | undefined> {
+  return deps.bounties?.().catch(() => undefined);
 }
 
 const bare = (h: string): string => String(h ?? '').trim().replace(/^@+/, '').toLowerCase();
@@ -193,7 +201,8 @@ export async function handleMention(deps: LoopDeps, m: Mention): Promise<'replie
     if ('error' in read) throw new Error(`sources: ${read.error}`);
     src = read;
     const offers = await deps.offers();
-    factsFor = (event) => buildFactSheet({ event, src: read, offers, factsMd: files.factsMd, optins: files.optins, siteUrl: deps.cfg.siteUrl, now, excludePayers, floors: deps.cfg.floors });
+    const bounties = await liveBounties(deps);
+    factsFor = (event) => buildFactSheet({ event, src: read, offers, factsMd: files.factsMd, optins: files.optins, siteUrl: deps.cfg.siteUrl, now, excludePayers, floors: deps.cfg.floors, bounties });
     facts = factsFor();
   } catch (e) {
     const why = String((e as Error)?.message ?? e).slice(0, 200);

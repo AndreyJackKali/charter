@@ -1283,7 +1283,7 @@ human approval. Design: `docs/superpowers/specs/2026-11-24-charter-x-account-des
 **What runs where.** The container `charter-social` on the Hetzner box, beside `charter-door`, from the same
 image (`charter-door:local`, entry `dist/social/main.js`; compose `deploy/door/docker-compose.yml`). No ports,
 no healthcheck. It reads the door's `data/` read-only, never sees the door's `secrets/`, and calls only the
-door's free `GET /v1/offers`. One process: the Telegram bot (always polling, the kill switch), the event loop
+door's free `GET /v1/offers` and `GET /v1/bounties`. One process: the Telegram bot (always polling, the kill switch), the event loop
 (every 5 minutes), the mention loop (every 10 minutes) and the weekly loop (every 5 minutes, acts on
 Mondays: a report to Drew at 13:00 UTC, the summary post at 15:00 UTC; a week with no outside hours paid gets
 the report but no public summary), and the daily loop (every 5 minutes, posts once a UTC day from 16:00 UTC).
@@ -1313,7 +1313,9 @@ friendly one (praise, thanks, a greeting, asking for nothing) gets one line of a
   process also polls breaks both.
 - `config/` (read-only in the container, re-read every tick, so an edit applies within 5 minutes):
   `facts.md` (one fact per non-empty line, no comments: every line can be published; never a price, those
-  come from `/v1/offers`), `rules.json` (extra banned words; the defaults always stay), `optins.json` (who may be
+  come from `/v1/offers`; which bounties are open is never written here either: a line that is only `{{bounties}}`
+  stands for the ones open now, read from `/v1/bounties`, and the daily post passes over it when there are none),
+  `rules.json` (extra banned words; the defaults always stay), `optins.json` (who may be
   named), `blocklist.json` (handles never replied to). Start from `deploy/social/*.example`. A file that does
   not parse stops all posting, with one Telegram alert an hour, until it is fixed; an absent file takes its
   default.

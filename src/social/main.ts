@@ -3,6 +3,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseSocialConfig } from './config.js';
+import { fetchBounties } from './bounties.js';
 import { fetchOffers } from './facts.js';
 import { loadConfigFiles } from './files.js';
 import { DAILY_TICK_MS, dailyTick } from './daily.js';
@@ -117,6 +118,7 @@ async function main(): Promise<number> {
       model: geminiModel(config.gemini.apiKey, geminiAllowance(state, config.geminiCallsCapDay)),
       sources: () => readSources(config.dataDir, { allowAddress: config.allowAddress }),
       offers: () => fetchOffers(config.doorUrl, offersFetch),
+      bounties: () => fetchBounties(config.doorUrl, offersFetch),
     };
     // At most one Telegram alert an hour per loop; an in-memory clock covers a state file that cannot be written.
     const lastAlert = new Map<string, number>();
