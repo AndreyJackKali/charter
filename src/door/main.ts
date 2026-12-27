@@ -15,6 +15,8 @@ import { httpHostApi } from './host-http.js';
 import { applyOpsLogged, baseRpcUrl, claimManager, hostFetch, need, payingSide, x402Config, type DoorFacts, type KeyEvents, type PayingSide } from './pay/books.js';
 import { CAPITAL, DEPOSIT, FLOOR, RANGES, REFERRAL, SWEEP, TIMEOUT } from './core-shadow.js';
 import { requireRules } from '../core/client.js';
+import { bookLeftOver } from './keys/events.js';
+import { startKeys } from './keys/server.js';
 import { hostFundingWaiting, HOSTS_FILE, HostRegistry, leasesTicking } from './hosts.js';
 import { DoorLedger, LEDGER_FILE, offerOfSnapshot } from './ledger.js';
 import { lateSettle } from './late-settle.js';
@@ -132,6 +134,9 @@ async function main(): Promise<void> {
     released: (e) => referralStore.release(e.address),
     homeBound: (e) => referralStore.setHome(e.homeId, e.address),
   };
+  // What the key program wrote for a door, and none has booked: first of all, since what follows rests on these records.
+  const leftOver = bookLeftOver(dataDir, events);
+  if (leftOver > 0) console.log(`charter-door: ${leftOver} events of the key program booked`);
   {
     // This log ends with the block: the payment code opens its own below, and only that one is written to from there on.
     const payoutLog = new PayoutLog(join(dataDir, PAYOUTS_FILE));
@@ -352,7 +357,17 @@ async function x402Main(args: string[]): Promise<number> {
   return x402Command(args, claimManager(cfg, schemes), schemes.batch.getStorage(), Date.now, (m) => console.log(m), () => idleMsFor(ledger.all().map((l) => l.offer.intervalSeconds)));
 }
 
-const run = process.argv[2] === 'x402' ? x402Main(process.argv.slice(3)).then((code) => process.exit(code)) : main();
+/** `charter-door keys`: the program that holds the keys, beside a door that holds none (docs/ops.md). */
+async function keysMain(): Promise<void> {
+  const keys = await startKeys(process.env, payerKey(process.env));
+  await new Promise<void>((resolve) => {
+    process.once('SIGINT', resolve);
+    process.once('SIGTERM', resolve);
+  });
+  await keys.stop();
+}
+
+const run = process.argv[2] === 'keys' ? keysMain() : process.argv[2] === 'x402' ? x402Main(process.argv.slice(3)).then((code) => process.exit(code)) : main();
 
 run.then(
   () => process.exit(0),

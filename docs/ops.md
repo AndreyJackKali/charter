@@ -23,10 +23,34 @@ change (the toon2 host, the door's Solana channel, the payer service) and stay a
 | the website in Rattle (`charter-pages`, container), and `charter-pages-check.sh` ("The pages in Rattle") | the Hetzner box, beside `charter-door` | always on; the check every 5 min, in `charter-ops.timer` | Telegram DM to Drew, once down, once back, for the keys `pages`, `pages-restart` and `pages-differs` each on its own |
 | home watch (`charter-home-watch.sh`) | the `toon2` VM, user timer `charter-home-watch.timer` | every 5 min | Telegram DM to Drew: a late tick, a lapse, a recovery |
 
-**One door for one data folder.** The image starts the door under `flock` on `/data/door.lock`, held for as long
-as the door runs. A second door started the same way on the same data folder ends at once with 75. Only a door
+**One door for one data folder.** The image starts the door under `flock` on `/data/door.lock` and then on
+`/data/keys.lock`, both held for as long as the door runs. A second door started the same way on the same data
+folder ends at once with 75, and so does a door beside a key program ("The key program"). Only a door
 started by the image's own command takes the lock: a run that names `node dist/door/main.js` itself (as the
 `docker compose run` commands below do) takes none, and with a missing or unknown subcommand it starts a door.
+
+**Deploys, and going back.** A deploy is best done when no tick is under way. Going back to an image from before
+`keys.lock` is safe for the files: it ignores the new ones and takes `door.lock` only. For the same reason, never start
+such an image beside a key program. After going forward again `booked.json` may be behind. That touches the books only,
+not what is signed.
+
+**The key program.** `charter-door keys` holds the door's keys and the books that limit them, for a door that holds
+no key. It is not in use yet: the running door has its keys itself. It starts as
+
+`flock --verbose --no-fork --nonblock --conflict-exit-code 75 /data/keys.lock node dist/door/main.js keys`
+
+so a second one, or one beside the door of today, ends with 75. It answers on a Unix socket (`CHARTER_KEYS_SOCKET`),
+calls no host and has no port. It reads the door's `hosts.json`, `door-ledger.json` and `referrals.json` and never writes
+them. It writes `host-channels/`, `capital.json`, `referral-payouts.jsonl`, the records of its own charter-core, and
+`key-events.jsonl`: one numbered line for each thing that the door has to book. The number of the last one that was
+booked is in `key-events.at`. `key-answers.json` has how each tick ended that had a cost or a result: asked again, it
+says the same. An answer goes when the ledger shows a later tick of its lease, or after 7 days when the lease no longer
+waits for that tick. Asked to stop, it takes nothing new and lets what it took end: the ticks under way, up to 75 s, then
+payout runs and a sweep, each as long as its receipt takes. Give the container a stop timeout to match.
+
+Going back to the door of today: stop the key program, then start the door. It books what is left over in
+`key-events.jsonl` before anything else, each line once, and logs how many there were. A log with a gap or a line that
+does not read stops either program at its start: look at the file before anything is moved away.
 
 Box side: `/usr/local/bin/charter-*.sh`, config `/etc/charter-ops/env` (template `deploy/ops/env.example`),
 bot token `/etc/charter-ops/telegram.token` (root, 600, a copy of the Air's Hermes bot token), state and logs
@@ -394,7 +418,8 @@ The door starts at most `CHARTER_PROBES_PER_DAY` (10) first probes a UTC day, an
 `CHARTER_PROBE_MAX_TICK` (20000) for its tick. It withdraws a channel idle 7 days, and at once for a dropped
 host (after its live leases end). Each host's channel config is pinned at its first deposit; a host whose 402
 names another config is refused while the door has capital at risk with it, and the door withdraws its old
-config's channels. No host holds more than about one deposit at risk. To drop a host by hand:
+config's channels. What a host gives back from its channel itself is no longer counted from the next hourly round on,
+once no deposit to it can still land. No host holds more than about one deposit at risk. To drop a host by hand:
 `docker compose -f deploy/door/docker-compose.yml run --rm charter-door node dist/door/main.js hosts drop <hostId>`. `CHARTER_DOOR_SELF_ADDRS` lists the box's own IPs so a registered URL
 cannot point the door at itself; loopback and private addresses are refused anyway. `BASE_RPC_URL` is
 where it reads channels and sends withdrawals. Capital in use: `capital.json` in the data dir; hosts and
@@ -415,6 +440,10 @@ answers for it.
 
 One case it does not cover. A host that takes the voucher and answers a plain 500, or a 402 that is not a mismatch,
 triggers no second payment: it counts a failure, with no loss booked.
+
+The door's books follow the chain. `booked.json` in a host's folder under `host-channels` holds the booked total of each
+channel, and what is booked for the last tick of each lease. It also has the payment of a tick that is under way; what a
+start still finds there counts as booked.
 
 The trade-off: an honest host that reports a genuine mismatch on a tick that carried the door's deposit is
 blamed the same way, and the door books one tick price it may never lose. The same goes for an honest host
