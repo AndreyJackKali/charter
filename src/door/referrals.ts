@@ -50,7 +50,8 @@ export class ReferralStore {
   private readonly referrers = new Map<string, ReferrerRecord>();
   private readonly homes = new Map<string, string>();
 
-  constructor(private readonly file: string) {
+  /** `readOnly`: for a reader beside the door, the file's one writer. What it changes here stays in memory. */
+  constructor(private readonly file: string, private readonly o: { readOnly?: boolean } = {}) {
     const raw = readIfThere(file);
     if (raw === undefined) return;
     const j = JSON.parse(raw) as { referrers?: Record<string, StoredRecord>; homes?: Record<string, string> };
@@ -144,6 +145,7 @@ export class ReferralStore {
   }
 
   private save(): void {
+    if (this.o.readOnly) return;
     const referrers: Record<string, StoredRecord> = {};
     for (const [a, r] of this.referrers) {
       const s: StoredRecord = { earned: r.earned.toString(), paid: r.paid.toString(), hours: r.hours };

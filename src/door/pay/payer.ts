@@ -157,6 +157,8 @@ export interface DoorPayer {
   resyncAll(): Promise<void>;
   /** The door's channels to this host whose config it kept (every channel a payment of this door opened). */
   channels(hostId: string): Promise<DoorChannel[]>;
+  /** Every channel id that a file of this host names, also one with no config. Throws when a folder of channels or the tick book does not read; a pinned config or marks of withdrawals that do not read name none. */
+  knownChannels?(hostId: string): Promise<string[]>;
   /** The channel the host's pinned config names: set by the door's first deposit to it, undefined before. */
   pinnedChannel(hostId: string): Promise<string | undefined>;
   /** Channels of this host the door asked to withdraw: `paidFetch` refuses them (CapitalCapError) until cleared. */
@@ -167,6 +169,22 @@ export interface DoorPayer {
   clearWithdrawing(hostId: string, channelId: string): Promise<void>;
   /** Brings one channel record up to the chain, as resyncAll does. Nothing without a chain reader. */
   resync(hostId: string, channelId: string): Promise<void>;
+  /** Whether a deposit that was signed for this host may still land, or may have landed without the chain showing it yet. It looks at the chain, as before a payment. */
+  depositMayLand?(hostId: string): Promise<boolean>;
+  /** With `onClaimed`: `charged`, less what looks at the chain have moved since the start: that is booked by itself, and is no part of what a tick costs. */
+  chargedByTicks?(hostId: string): Promise<bigint>;
+  /** With `onClaimed`: how much of this tick is booked. `ahead`: how much of that the records do not have as charged yet. */
+  bookedOf?(hostId: string, tick: TickId): { all: bigint; ahead: bigint };
+  /**
+   * With `onClaimed`: this tick cost `cost` more. `full`: all that was signed for it is booked with that. From here on this process counts
+   * it as booked; what it returns writes that down, and is called once the cost is in the books of the caller.
+   */
+  noteBooked?(hostId: string, tick: TickId, how: { cost: bigint; full: boolean }): () => void;
+  /**
+   * With `onClaimed`: this tick has ended, and `all` was booked for it then. Written down at once; the same again changes nothing. Throws when
+   * the host's records do not read: from then on this process neither pays that host nor moves its records, so the next start finds them as they are.
+   */
+  noteEnded?(hostId: string, tick: TickId, all: bigint): void;
 }
 
 /** Reads a channel's `[balance, totalClaimed]` on chain (x402BatchSettlement `channels(channelId)`). */
@@ -274,6 +292,12 @@ async function resyncKeys(dir: string): Promise<string[]> {
   return [...keys];
 }
 
+/** How much of `parts` lies above `from` and up to `to`. */
+const within = (parts: ReadonlyArray<readonly [from: bigint, to: bigint]>, from: bigint, to: bigint): bigint => parts.reduce((sum, [a, b]) => {
+  const [low, high] = [a > from ? a : from, b < to ? b : to];
+  return high > low ? sum + high - low : sum;
+}, 0n);
+
 const amountOf = (v: string | undefined): bigint => (v !== undefined && /^\d+$/.test(v) ? BigInt(v) : 0n);
 
 /** The salt of the door's channel to a host: its hostId, so two hosts sharing a payTo never share a channel. */
@@ -292,7 +316,12 @@ interface Pin {
   receiver: string;
   receiverAuthorizer: string;
   withdrawDelay: number;
+  /** The last deposit's validBefore (epoch seconds). */
+  validBefore?: number;
 }
+
+/** This long after a deposit's validBefore, every reader of the chain shows what became of it. */
+const LANDED_GRACE_MS = 60_000;
 
 const pinFile = (dir: string): string => join(dir, 'pin.json');
 
@@ -355,6 +384,88 @@ function noteUnanswered(dir: string, channelId: string, max: bigint): void {
   renameSync(`${unansweredFile(dir)}.tmp`, unansweredFile(dir));
 }
 
+/** The booked totals of one host (`booked.json` in its dir). */
+interface Booked {
+  /** Per channel, the total up to which what the chain shows as claimed is booked. */
+  channels: Map<string, bigint>;
+  /** Per lease, what is booked for its last tick. */
+  ticks: Map<string, { index: number; amount: bigint }>;
+  /** Per channel, the voucher of a tick that is under way: it may be with the host, and there is no answer yet. */
+  sent: Map<string, bigint>;
+}
+
+const bookedFile = (dir: string): string => join(dir, 'booked.json');
+
+/** The booked totals on disk; undefined when there are none yet. Throws when they do not read. */
+function readBooked(dir: string): Booked | undefined {
+  let raw: string;
+  try {
+    raw = readFileSync(bookedFile(dir), 'utf8');
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw e;
+  }
+  const v = JSON.parse(raw) as { channels: Record<string, string>; ticks: Record<string, { index: number; amount: string }>; sent?: Record<string, string> } | null;
+  const micro = (n: unknown): bigint => {
+    if (typeof n !== 'string' || !/^\d+$/.test(n)) throw new Error('not an amount');
+    return BigInt(n);
+  };
+  if (typeof v?.channels !== 'object' || v.channels === null || typeof v.ticks !== 'object' || v.ticks === null) throw new Error('not the booked totals');
+  return {
+    channels: new Map(Object.entries(v.channels).map(([id, n]) => [id, micro(n)])),
+    ticks: new Map(Object.entries(v.ticks).map(([lease, t]) => {
+      if (!Number.isSafeInteger(t?.index)) throw new Error('not a tick');
+      return [lease, { index: t.index, amount: micro(t.amount) }];
+    })),
+    sent: new Map(Object.entries(v.sent ?? {}).map(([id, n]) => [id, micro(n)])),
+  };
+}
+
+function writeBooked(dir: string, b: Booked): void {
+  const ticks = Object.fromEntries([...b.ticks].map(([lease, t]) => [lease, { index: t.index, amount: String(t.amount) }]));
+  const totals = (all: Map<string, bigint>) => Object.fromEntries([...all].map(([id, n]) => [id, String(n)]));
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeFileSync(`${bookedFile(dir)}.tmp`, JSON.stringify({ channels: totals(b.channels), ticks, sent: totals(b.sent) }), { mode: 0o600 });
+  renameSync(`${bookedFile(dir)}.tmp`, bookedFile(dir));
+}
+
+/** Raises a channel's booked total to `to`; never lowers it. */
+function raise(b: Booked, channelId: string, to: bigint): void {
+  if (to > (b.channels.get(channelId) ?? 0n)) b.channels.set(channelId, to);
+}
+
+/**
+ * The booked totals to start with. Without a file, the channels' totals as they stand; with one that does not read, none: only what is known to be booked counts as
+ * booked. A tick that was under way when the door ended is nobody's to answer for: its channel's total counts as booked. What that tick cost is not booked by this.
+ */
+function startBooked(dir: string): Booked {
+  let kept: Booked | undefined;
+  try {
+    kept = readBooked(dir);
+  } catch (e) {
+    console.error(`charter-door: ${bookedFile(dir)} does not read (${e instanceof Error ? e.message : String(e)}): nothing counts as booked, and the file is kept as booked.json.damaged`);
+    try {
+      renameSync(bookedFile(dir), `${bookedFile(dir)}.damaged`);
+    } catch {
+      // It is written over below.
+    }
+    kept = { channels: new Map(), ticks: new Map(), sent: new Map() };
+    writeBooked(dir, kept);
+  }
+  if (kept) {
+    if (kept.sent.size === 0) return kept;
+    const cut = [...kept.sent];
+    for (const [id, max] of cut) raise(kept, id, max);
+    kept.sent.clear();
+    writeBooked(dir, kept);
+    for (const [id, max] of cut) console.log(`charter-door: a payment on channel ${id}, up to ${max} micro-USDC, had no answer when the door ended; the channel is booked up to there`);
+    return kept;
+  }
+  const fresh: Booked = { channels: new TickRanges(rangesFile(dir)).tops(), ticks: new Map(), sent: new Map() };
+  writeBooked(dir, fresh);
+  return fresh;
+}
+
 /** Keeps a channel's config the first time a payment carries it. */
 async function keepConfig(dir: string, channelId: string, config: unknown): Promise<void> {
   if (!/^0x[0-9a-f]{64}$/.test(channelId) || typeof config !== 'object' || config === null) return;
@@ -389,6 +500,11 @@ export function doorPayer(o: {
    */
   onDepositLapsed?: (hostId: string, channelId: string, amount: bigint) => void;
   /**
+   * Called when a channel's booked total follows the chain, with the difference and the total it has now. Once for each amount: the
+   * total is kept in `booked.json`. Unset: not looked for.
+   */
+  onClaimed?: (hostId: string, channelId: string, amount: bigint, upTo: bigint) => void;
+  /**
    * Base reads (viem `readContract` on BASE_RPC_URL). With it the batch client rebuilds a lost record and
    * resyncs one a host reports behind from chain and the door's own voucher signature, and a pending deposit
    * is cleared once the chain shows it (or once its authorization has lapsed without it). Without: records
@@ -418,6 +534,7 @@ export function doorPayer(o: {
 }): DoorPayer {
   const account = privateKeyToAccount(o.key);
   const now = o.now ?? Date.now;
+  const startedAt = now();
   /** Kind 3 or 11 in charge: a deposit takes its turn, and is signed only on charter-core's yes. */
   const depositsCharged = o.deposits?.inCharge === true || o.risks?.inCharge === true;
   const signer: ClientEvmSigner = {
@@ -433,6 +550,88 @@ export function doorPayer(o: {
    * see the same capital while charter-core is waited for. The tail of the line of deposits holding or awaiting a turn.
    */
   let depositTurn: Promise<void> = Promise.resolve();
+  /** With `onClaimed`, by host: how far resyncs moved the charged totals, and how many of them are storing a record now. */
+  const apart = new Map<string, bigint>();
+  const storing = new Map<string, Set<Promise<void>>>();
+  /**
+   * With `onClaimed`, by host: the booked totals. `now` has every tick that ended; `kept`, which is on the disk, only those whose cost the
+   * caller has in its books. So a cost that did not get there before a stop is asked for again. The other way round, a stop
+   * between the caller's books and this file, one amount may be booked twice.
+   */
+  const bookedTotals = new Map<string, { now: Booked; kept: Booked }>();
+  /** Hosts of which a tick that ended could not be noted (`noteEnded`): what is booked for them is not known. */
+  const unsure = new Set<string>();
+  const mustBeSure = (hostId: string): void => {
+    if (unsure.has(hostId)) throw new Error('what is booked for this host is not known until the next start');
+  };
+  const bookedFor = (hostId: string): { now: Booked; kept: Booked } => {
+    const had = bookedTotals.get(hostId);
+    if (had) return had;
+    const kept = startBooked(hostChannelDir(o.channelDir, hostId));
+    const both = { now: { channels: new Map(kept.channels), ticks: new Map(kept.ticks), sent: new Map() }, kept };
+    bookedTotals.set(hostId, both);
+    return both;
+  };
+  /** Makes a change to the totals on the disk. One that cannot be written stays in memory and goes with the next: what it is about is booked. */
+  const keepBooked = (hostId: string, change: (b: Booked) => void): void => {
+    const { kept } = bookedFor(hostId);
+    change(kept);
+    try {
+      writeBooked(hostChannelDir(o.channelDir, hostId), kept);
+    } catch (e) {
+      console.error(`charter-door: the booked totals of host ${hostId} are not written: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+  const bookedAmount = (b: Booked, tick: TickId): bigint => {
+    const t = b.ticks.get(tick.lease);
+    return t?.index === tick.index ? t.amount : 0n;
+  };
+  /** Channels with a voucher of a call that has not ended: what moves there meanwhile is that call's to book. */
+  const inCall = new Map<string, number>();
+  /** By channel, the call whose voucher is marked as sent on the disk (`Booked.sent`). */
+  const markOf = new Map<string, object>();
+  /** Marks a voucher as sent, before it is signed. Throws when that cannot be written: sign nothing then. */
+  const markSent = (hostId: string, channelId: string, max: bigint, call: object): void => {
+    const { kept } = bookedFor(hostId);
+    const sent = new Map(kept.sent).set(channelId, max);
+    writeBooked(hostChannelDir(o.channelDir, hostId), { ...kept, sent });
+    kept.sent = sent;
+    markOf.set(channelId, call);
+  };
+  /** The call has ended, whichever way: what it marked is taken off, unless a later call marked the channel since. */
+  const unmarkSent = (hostId: string, call: object): void => {
+    const ids = [...markOf].filter(([, by]) => by === call).map(([id]) => id);
+    if (ids.length === 0) return;
+    for (const id of ids) markOf.delete(id);
+    keepBooked(hostId, (b) => ids.forEach((id) => b.sent.delete(id)));
+  };
+
+  /** Brings a channel's booked total up to the chain, and tells `onClaimed` of the difference, once. `charged` is the record's. Returns how far the record moves by it, apart from any tick. */
+  const bookClaimed = (hostId: string, channelId: string, charged: bigint, claimed: bigint): bigint => {
+    if (!o.onClaimed || inCall.has(channelId)) return 0n;
+    const dir = hostChannelDir(o.channelDir, hostId);
+    const { now: booked } = bookedFor(hostId);
+    let from = charged;
+    for (const n of [booked.channels.get(channelId) ?? 0n, amountOf(readUnanswered(dir)[channelId])]) if (n > from) from = n;
+    const ranges = new TickRanges(rangesFile(dir));
+    // Never more than was signed.
+    const top = ranges.tops().get(channelId) ?? 0n;
+    const upTo = claimed < top ? claimed : top;
+    if (upTo > from) {
+      o.onClaimed(hostId, channelId, upTo - from, upTo);
+      const parts = ranges.signedOn(channelId);
+      const change = (b: Booked): void => {
+        raise(b, channelId, upTo);
+        for (const [tick, ofTick] of parts) {
+          const more = within(ofTick, from, upTo);
+          if (more > 0n) b.ticks.set(tick.lease, { index: tick.index, amount: bookedAmount(b, tick) + more });
+        }
+      };
+      change(booked);
+      keepBooked(hostId, change);
+    }
+    return claimed > charged ? claimed - charged : 0n;
+  };
 
   /**
    * One record brought up to the chain (made from it when there is none yet, as after a first deposit whose
@@ -440,16 +639,22 @@ export function doorPayer(o: {
    * claimed one. A resync may move charged by several ticks at once: every voucher behind it is one the door signed.
    */
   const resyncChannel = async (hostId: string, channelId: string): Promise<void> => {
+    mustBeSure(hostId);
     const storage = storageOf(hostId);
-    const rec = (await storage.get(channelId)) ?? {};
     const [balance, claimed] = await readChannelBalanceAndTotalClaimed(signer, channelId as `0x${string}`);
+    // Read after the chain, so that nothing charged meanwhile is taken back, or taken for unbooked.
+    const rec = (await storage.get(channelId)) ?? {};
     const charged = amountOf(rec.chargedCumulativeAmount);
-    await storage.set(channelId, {
+    const moved = bookClaimed(hostId, channelId.toLowerCase(), charged, claimed);
+    const stored = storage.set(channelId, {
       ...rec,
       balance: balance.toString(),
       totalClaimed: claimed.toString(),
       chargedCumulativeAmount: (claimed > charged ? claimed : charged).toString(),
-    });
+    }).then(() => void apart.set(hostId, (apart.get(hostId) ?? 0n) + moved));
+    const all = storing.get(hostId) ?? new Set();
+    storing.set(hostId, all.add(stored));
+    await stored.finally(() => all.delete(stored));
   };
 
   /**
@@ -484,10 +689,42 @@ export function doorPayer(o: {
     return true;
   };
 
+  /** What each of the host's records has as charged, read synchronously. */
+  const chargedByChannel = (hostId: string): Array<[channelId: string, charged: bigint]> => {
+    const dir = join(hostChannelDir(o.channelDir, hostId), 'client');
+    let files: string[];
+    try {
+      files = readdirSync(dir).filter((f) => f.endsWith('.json'));
+    } catch {
+      return [];
+    }
+    return files.flatMap((f): Array<[string, bigint]> => {
+      try {
+        return [[f.slice(0, -'.json'.length).toLowerCase(), amountOf((JSON.parse(readFileSync(join(dir, f), 'utf8')) as { chargedCumulativeAmount?: string }).chargedCumulativeAmount)]];
+      } catch {
+        // A record mid-write or unreadable counts nothing: the async reads see it next time.
+        return [];
+      }
+    });
+  };
+
+  const charged = async (hostId: string): Promise<bigint> => {
+    const storage = storageOf(hostId);
+    let sum = 0n;
+    for (const key of await channelKeys(hostChannelDir(o.channelDir, hostId))) sum += amountOf((await storage.get(key))?.chargedCumulativeAmount);
+    return sum;
+  };
+
   return {
     address: account.address,
     account,
     clearPendingDeposit: (hostId) => void pending.delete(hostId),
+    async depositMayLand(hostId) {
+      if (await depositPending(hostId)) return true;
+      // Also one that this process does not remember, or that so far only the host's answer shows.
+      const until = readPin(hostChannelDir(o.channelDir, hostId))?.validBefore;
+      return now() <= (typeof until === 'number' ? until * 1000 : startedAt + DOOR_MAX_TIMEOUT_SECONDS * 1000) + LANDED_GRACE_MS;
+    },
     async resyncAll() {
       if (!o.readContract) return;
       // One channel's chain read failing (an RPC flake) must not leave every later host unresynced:
@@ -524,6 +761,20 @@ export function doorPayer(o: {
       }
       return out;
     },
+    async knownChannels(hostId) {
+      const dir = hostChannelDir(o.channelDir, hostId);
+      const named = async (of: string): Promise<string[]> => {
+        try {
+          return (await readdir(of)).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -'.json'.length));
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code === 'ENOENT') return [];
+          throw e;
+        }
+      };
+      const pin = readPin(dir)?.channelId;
+      const all = [...(await named(join(dir, 'client'))), ...(await named(configDir(dir))), ...new TickRanges(rangesFile(dir)).tops().keys(), ...readWithdrawing(dir), ...(pin === undefined ? [] : [pin])];
+      return [...new Set(all.map((id) => id.toLowerCase()))];
+    },
     pinnedChannel: async (hostId) => readPin(hostChannelDir(o.channelDir, hostId))?.channelId,
     withdrawing: async (hostId) => readWithdrawing(hostChannelDir(o.channelDir, hostId)),
     async markWithdrawing(hostId, channelId) {
@@ -539,30 +790,59 @@ export function doorPayer(o: {
     async resync(hostId, channelId) {
       if (o.readContract) await resyncChannel(hostId, channelId);
     },
-    chargedNow(hostId) {
-      const dir = join(hostChannelDir(o.channelDir, hostId), 'client');
-      let files: string[];
-      try {
-        files = readdirSync(dir).filter((f) => f.endsWith('.json'));
-      } catch {
-        return 0n;
-      }
-      let sum = 0n;
-      for (const f of files) {
-        try {
-          sum += amountOf((JSON.parse(readFileSync(join(dir, f), 'utf8')) as { chargedCumulativeAmount?: string }).chargedCumulativeAmount);
-        } catch {
-          // A record mid-write or unreadable counts nothing: the async reads see it next time.
+    ...(o.onClaimed ? {
+      async chargedByTicks(hostId: string) {
+        for (;;) {
+          // A record that is being stored would count here, and not yet as moved apart, or the other way round.
+          const busy = storing.get(hostId);
+          while (busy && busy.size > 0) await Promise.allSettled(busy);
+          const before = apart.get(hostId) ?? 0n;
+          const sum = await charged(hostId);
+          if ((storing.get(hostId)?.size ?? 0) === 0 && (apart.get(hostId) ?? 0n) === before) return sum - before;
         }
-      }
-      return sum;
-    },
-    async charged(hostId) {
-      const storage = storageOf(hostId);
-      let sum = 0n;
-      for (const key of await channelKeys(hostChannelDir(o.channelDir, hostId))) sum += amountOf((await storage.get(key))?.chargedCumulativeAmount);
-      return sum;
-    },
+      },
+      bookedOf(hostId: string, tick: TickId) {
+        mustBeSure(hostId);
+        const all = bookedAmount(bookedFor(hostId).now, tick);
+        const has = new Map(chargedByChannel(hostId));
+        let shown = 0n;
+        for (const [id, parts] of new TickRanges(rangesFile(hostChannelDir(o.channelDir, hostId))).partsOf(tick)) shown += within(parts, 0n, has.get(id) ?? 0n);
+        return { all, ahead: all > shown ? all - shown : 0n };
+      },
+      noteBooked(hostId: string, tick: TickId, { cost, full }: { cost: bigint; full: boolean }) {
+        const parts = new TickRanges(rangesFile(hostChannelDir(o.channelDir, hostId))).partsOf(tick);
+        const has = chargedByChannel(hostId);
+        const change = (b: Booked): void => {
+          let amount = bookedAmount(b, tick) + cost;
+          if (full) {
+            const signed = [...parts.values()].flat().reduce((sum, [a, z]) => sum + z - a, 0n);
+            if (signed > amount) amount = signed;
+            for (const [id, all] of parts) for (const [, z] of all) raise(b, id, z);
+          }
+          b.ticks.set(tick.lease, { index: tick.index, amount });
+          for (const [id, n] of has) raise(b, id, n);
+        };
+        change(bookedFor(hostId).now);
+        return () => keepBooked(hostId, change);
+      },
+      noteEnded(hostId: string, tick: TickId, all: bigint) {
+        // Until it is noted, and for good when that throws.
+        const sure = !unsure.has(hostId);
+        unsure.add(hostId);
+        const parts = new TickRanges(rangesFile(hostChannelDir(o.channelDir, hostId))).partsOf(tick);
+        const signed = [...parts.values()].flat().reduce((sum, [a, z]) => sum + z - a, 0n);
+        const change = (b: Booked): void => {
+          if ((b.ticks.get(tick.lease)?.index ?? -1) <= tick.index && all > bookedAmount(b, tick)) b.ticks.set(tick.lease, { index: tick.index, amount: all });
+          // All that was signed for it was booked, so the channels are booked up to there.
+          if (all >= signed) for (const [id, of] of parts) for (const [, z] of of) raise(b, id, z);
+        };
+        change(bookedFor(hostId).now);
+        keepBooked(hostId, change);
+        if (sure) unsure.delete(hostId);
+      },
+    } : {}),
+    chargedNow: (hostId) => chargedByChannel(hostId).reduce((sum, [, charged]) => sum + charged, 0n),
+    charged,
     paidFetch(offer, tickPrice, onDepositSigned, onUnanswered, call = {}) {
       const dir = hostChannelDir(o.channelDir, offer.hostId);
       const ranges = new TickRanges(rangesFile(dir), { strict: o.ranges?.inCharge === true });
@@ -615,6 +895,8 @@ export function doorPayer(o: {
         let asked: { id: string; amount: bigint; unanswered: bigint } | undefined;
         /** charter-core in charge: the one voucher it allowed, until that is signed. */
         let approved: { id: string; voucher: bigint } | undefined;
+        /** With `onClaimed`: the channels this call has a voucher written down on (`inCall`). */
+        const mine = new Set<string>();
         /**
          * The x402 client signs a second voucher when the host answers the first with a "mismatch" 402, on top of
          * whatever the host says it charged: a host that names the voucher just sent is paid twice for one tick
@@ -796,6 +1078,18 @@ export function doorPayer(o: {
               if (voucher) approved = undefined;
             }
             if (voucher) {
+              if (o.onClaimed && !mine.has(voucher.id)) {
+                // Before the voucher is written down: the totals to start with are those from before it.
+                try {
+                  bookedFor(offer.hostId);
+                } catch (e) {
+                  refused.notChecked = true;
+                  held(e);
+                  throw new NotCheckedError();
+                }
+                mine.add(voucher.id);
+                inCall.set(voucher.id, (inCall.get(voucher.id) ?? 0) + 1);
+              }
               if (asked === undefined) {
                 refused.spent = true;
                 throw new TickAlreadyPaidError();
@@ -804,6 +1098,15 @@ export function doorPayer(o: {
               if (!said.allows) {
                 refusedBy(said);
                 throw refused.notChecked ? new NotCheckedError() : new TickAlreadyPaidError();
+              }
+              if (o.onClaimed) {
+                try {
+                  markSent(offer.hostId, voucher.id, voucher.max, mine);
+                } catch (e) {
+                  refused.notChecked = true;
+                  held(e);
+                  throw new NotCheckedError();
+                }
               }
             }
             return signer.signTypedData(m);
@@ -878,12 +1181,12 @@ export function doorPayer(o: {
             const channelId = p.voucher.channelId.toLowerCase();
             // Funding pins the config: the first deposit, or the first into a new config once nothing was at risk.
             const c = p.channelConfig as Partial<Record<'receiver' | 'receiverAuthorizer', string> & { withdrawDelay: number }> | undefined;
-            await writePin(dir, { channelId, receiver: String(c?.receiver), receiverAuthorizer: String(c?.receiverAuthorizer), withdrawDelay: Number(c?.withdrawDelay) });
+            const vb = p.deposit.authorization?.erc3009Authorization?.validBefore;
+            const until = typeof vb === 'string' && /^\d{1,15}$/.test(vb) ? { validBefore: Number(vb) } : {};
+            await writePin(dir, { channelId, receiver: String(c?.receiver), receiverAuthorizer: String(c?.receiverAuthorizer), withdrawDelay: Number(c?.withdrawDelay), ...until });
             const amount = amountOf(p.deposit.amount);
             const before = amountOf((await storage.get(channelId))?.balance);
-            const vb = p.deposit.authorization?.erc3009Authorization?.validBefore;
-            const validBefore = typeof vb === 'string' && /^\d{1,15}$/.test(vb) ? Number(vb) : undefined;
-            pending.set(offer.hostId, { channelId, balanceAfter: before + amount, amount, ...(validBefore === undefined ? {} : { validBefore }) });
+            pending.set(offer.hostId, { channelId, balanceAfter: before + amount, amount, ...until });
             o.onDeposit?.(offer.hostId, channelId, amount);
             // Booked: the next deposit may be sized.
             freeTurn?.();
@@ -931,6 +1234,12 @@ export function doorPayer(o: {
         } finally {
           // Whatever happened, a turn this call still holds is given up.
           freeTurn?.();
+          unmarkSent(offer.hostId, mine);
+          for (const id of mine) {
+            const others = inCall.get(id)! - 1;
+            if (others > 0) inCall.set(id, others);
+            else inCall.delete(id);
+          }
         }
       }) as typeof fetch;
     },

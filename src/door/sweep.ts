@@ -104,10 +104,10 @@ export async function sweepOnce(d: SweepDeps): Promise<`0x${string}` | null> {
   }
 }
 
-/** Sweeps now and then every `everyMs`. Returns the stop function. */
-export function startSweep(d: SweepDeps, everyMs = 86_400_000): () => void {
-  void sweepOnce(d);
-  const timer = setInterval(() => void sweepOnce(d), everyMs);
+/** Sweeps, by `sweep` when its owner has a guard around it, now and then every `everyMs`. Returns the stop function. */
+export function startSweep(d: SweepDeps, everyMs = 86_400_000, sweep: () => Promise<unknown> = () => sweepOnce(d)): () => void {
+  void sweep();
+  const timer = setInterval(() => void sweep(), everyMs);
   timer.unref();
   return () => clearInterval(timer);
 }

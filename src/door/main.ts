@@ -117,6 +117,21 @@ async function main(): Promise<void> {
   const referralCfg = referralConfig(env);
   checkReferralFund(referralCfg, fundToken !== undefined, fundAddressRaw);
   const referralStore = new ReferralStore(join(dataDir, REFERRALS_FILE));
+  // Hosts: who registered, what the door has locked in their channels, and how much more it may lock.
+  const registry = new HostRegistry(join(dataDir, HOSTS_FILE));
+  // What the payment code has to say of the door's records is written into them here, each at once.
+  const events: KeyEvents = {
+    depositSigned: (e) => ledger.depositSigned(e.hostId),
+    depositLapsed: (e) => ledger.depositLapsed(e.hostId, Date.now()),
+    claimedUnbooked: (e) => {
+      ledger.hostClaimed(e.hostId, e.amount, e.at ?? Date.now(), e.event);
+      if (registry.get(e.hostId) && ledger.hostLossToday(e.hostId, Date.now()) >= funding.hostDailyLoss) registry.hide(e.hostId);
+    },
+    paid: (e) => referralStore.markPaid(e.address, e.amount, e.payoutId),
+    held: (e) => referralStore.hold(e.address, e.reason),
+    released: (e) => referralStore.release(e.address),
+    homeBound: (e) => referralStore.setHome(e.homeId, e.address),
+  };
   {
     // This log ends with the block: the payment code opens its own below, and only that one is written to from there on.
     const payoutLog = new PayoutLog(join(dataDir, PAYOUTS_FILE));
@@ -136,8 +151,6 @@ async function main(): Promise<void> {
   if (allowAddressRaw && !/^0x[0-9a-fA-F]{40}$/.test(allowAddressRaw)) throw new Error('CHARTER_ALLOW_ADDRESS must be a 0x address (40 hex characters)');
   const allowances = new AllowanceStore(join(dataDir, 'allowances.jsonl'), Date.now);
 
-  // Hosts: who registered, what the door has locked in their channels, and how much more it may lock.
-  const registry = new HostRegistry(join(dataDir, HOSTS_FILE));
   const largeHosts = new Set(funding.largeHosts);
   const key = payerKey(env);
   // Unset: no opt-in code is served (the X account is not up, or Drew turned naming off).
@@ -154,7 +167,7 @@ async function main(): Promise<void> {
   };
   // A renter still paying a dropped host: its channel is left until that lease stops ticking.
   const ticking = (hostId: string): boolean => leasesTicking(ledger.all(), hostId, Date.now());
-  // The payment code reads the door's records through `facts`, and writes into them, each at once, through `events`.
+  // The payment code reads the door's records through `facts`, and writes into them through `events`.
   const facts: DoorFacts = {
     host: (id) => registry.get(id),
     hosts: () => registry.all(),
@@ -162,14 +175,6 @@ async function main(): Promise<void> {
     lastLeaseAt,
     intervals: () => ledger.all().map((l) => l.offer.intervalSeconds),
     referrers: () => referralStore.all(),
-  };
-  const events: KeyEvents = {
-    depositSigned: (e) => ledger.depositSigned(e.hostId),
-    depositLapsed: (e) => ledger.depositLapsed(e.hostId, Date.now()),
-    paid: (e) => referralStore.markPaid(e.address, e.amount, e.payoutId),
-    held: (e) => referralStore.hold(e.address, e.reason),
-    released: (e) => referralStore.release(e.address),
-    homeBound: (e) => referralStore.setHome(e.homeId, e.address),
   };
   const paying = payingSide({ env, dataDir, key, facts, events, now: Date.now });
   const { core, payer, locked, depositFor } = paying;

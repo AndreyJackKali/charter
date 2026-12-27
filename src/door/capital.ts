@@ -25,6 +25,11 @@ export class CapitalBook {
     for (const [hostId, v] of Object.entries(JSON.parse(raw) as Record<string, string>)) this.hosts.set(hostId, BigInt(v));
   }
 
+  /** Every host that was ever deposited with. */
+  hostIds(): string[] {
+    return [...this.hosts.keys()];
+  }
+
   locked(hostId: string): bigint {
     return this.hosts.get(hostId) ?? 0n;
   }

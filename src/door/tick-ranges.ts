@@ -165,6 +165,35 @@ export class TickRanges {
     return told;
   }
 
+  /** The parts signed for `tick`, by channel, as `[from, to]`. */
+  partsOf(tick: TickId): Map<string, Array<readonly [from: bigint, to: bigint]>> {
+    const out = new Map<string, Array<readonly [bigint, bigint]>>();
+    for (const [channelId, ch] of Object.entries(this.read())) {
+      const l = Object.hasOwn(ch.leases, tick.lease) ? ch.leases[tick.lease]! : undefined;
+      if (l && l.index === tick.index && l.ranges.length > 0) out.set(channelId, l.ranges.map(([a, b]) => [BigInt(a), BigInt(b)] as const));
+    }
+    return out;
+  }
+
+  /** Each lease's last tick with a part signed on this channel, and those parts. */
+  signedOn(channelId: string): Array<[tick: TickId, parts: Array<readonly [from: bigint, to: bigint]>]> {
+    const all = this.read();
+    if (!Object.hasOwn(all, channelId)) return [];
+    return Object.entries(all[channelId]!.leases).flatMap(([lease, l]): Array<[TickId, Array<readonly [bigint, bigint]>]> => (
+      l.ranges.length > 0 ? [[{ lease, index: l.index }, l.ranges.map(([a, b]) => [BigInt(a), BigInt(b)] as const)]] : []));
+  }
+
+  /** The highest total signed on each channel, as far as the book still has it. */
+  tops(): Map<string, bigint> {
+    const out = new Map<string, bigint>();
+    for (const [channelId, ch] of Object.entries(this.read())) {
+      let top = BigInt(ch.charged);
+      for (const l of Object.values(ch.leases)) for (const [, b] of l.ranges) if (BigInt(b) > top) top = BigInt(b);
+      out.set(channelId, top);
+    }
+    return out;
+  }
+
   private write(all: Record<string, Channel>, channelId: string, tick: TickId, v: TickVoucher, floor: bigint, next: Range[]): void {
     const ch = Object.hasOwn(all, channelId) ? all[channelId]! : { charged: '0', leases: {} };
     if (v.voucher > floor) for (const l of Object.values(ch.leases)) l.ranges = without(l.ranges, floor, v.voucher);

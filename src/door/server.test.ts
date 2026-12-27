@@ -20,7 +20,7 @@ import { SendTimeoutError } from '../errors.js';
 import { hostHttpApp } from '../host/http.js';
 import type { Runner } from '../host/runner.js';
 import { LeaseStore } from '../host/store.js';
-import { CapitalCapError, DepositTimeoutError, doorPayer, httpHostApi, type DoorPayer } from './host-http.js';
+import { CapitalCapError, DepositTimeoutError, doorPayer, httpHostApi, TickAlreadyPaidError, type DoorPayer } from './host-http.js';
 import { homeIdOf, normalizeSshKeys } from '../jobs.js';
 import { HostQueue } from './host-queue.js';
 import { stubGate } from './x402.js';
@@ -2070,6 +2070,66 @@ test('N3: a tick whose send timed out answers 502 host_timeout, books host_refus
     assert.equal(rec.stopped, true);
     assert.deepEqual(d.settled, []);
     assert.equal(d.ledger.payerHasLoss('0xabc', d.clock.t), false);
+  } finally {
+    d.close();
+  }
+});
+
+test('a tick that had its price before, and is booked, costs nothing more and stops the lease', async () => {
+  const timedOut = Object.assign(new SendTimeoutError(), { cost: 0n });
+  for (const error of [Object.assign(new HostError(402, 'already_paid'), { cause: new TickAlreadyPaidError() }), timedOut]) {
+    const d = await start(fakeHost({ tick: async () => { throw error; } }));
+    try {
+      await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+      const r = await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'x-test-payer': '0xabc' });
+      assert.equal(r.status, 502);
+      const rec = d.ledger.get(LEASE)!;
+      assert.equal(rec.losses ?? 0n, 0n);
+      assert.equal(rec.stopped, true);
+      assert.deepEqual(d.settled, []);
+    } finally {
+      d.close();
+    }
+  }
+});
+
+test('a tick is said to be booked once its cost is in the ledger, and not when the ledger cannot be written', async () => {
+  const counted: TickResult = { paidIntervals: 1, paidThrough: 2_000_000, duplicate: false };
+  const cases: Array<[name: string, tick: () => Promise<TickResult>, nextIndex: number, losses: Micro, stopped: boolean]> = [
+    ['counted', async () => counted, 1, 0n, false],
+    ['duplicate', async () => ({ ...counted, duplicate: true }), 0, 5000n, true],
+    ['refused', async () => { throw new HostError(500, 'boom'); }, 0, 5000n, true],
+    ['timed out', async () => { throw new SendTimeoutError(); }, 0, 5000n, true],
+    ['a deposit timed out', async () => { throw new DepositTimeoutError(); }, 0, 5000n, true],
+  ];
+  for (const inCharge of [false, true]) {
+    for (const [name, tick, nextIndex, losses, stopped] of cases) {
+      let spent = 0n;
+      const told: unknown[] = [];
+      const host = fakeHost({
+        tick: async () => { spent += 5000n; return await tick(); },
+        spent: () => spent,
+        booked: (id, index) => { const l = d.ledger.get(id)!; told.push([id, index, l.nextIndex, l.losses, l.stopped]); },
+      });
+      const timeouts = { inCharge, ask: () => {}, decide: async () => (await new Promise((r) => setTimeout(r, 20)), true) } as unknown as NonNullable<DoorDeps['timeouts']>;
+      const d = await start(host, { timeouts });
+      try {
+        await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+        await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'x-test-payer': '0xabc' });
+        assert.deepEqual(told, [[LEASE, 0, nextIndex, losses, stopped]], `${name}, ${inCharge}`);
+      } finally {
+        d.close();
+      }
+    }
+  }
+  let told = 0;
+  const host = fakeHost({ booked: () => void told++ }, new HostError(500, 'boom'));
+  const d = await start(host);
+  try {
+    await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+    d.ledger.loss = () => { throw new Error('the disk is full'); };
+    assert.equal((await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'x-test-payer': '0xabc' })).status, 500);
+    assert.equal(told, 0);
   } finally {
     d.close();
   }

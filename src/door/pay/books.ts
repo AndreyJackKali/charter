@@ -20,7 +20,7 @@ import { applyReferralOps, baseReferralSend, guardedPayouts, PAYOUTS_FILE, Payou
 import type { ReferrerRecord } from '../referrals.js';
 import { safeFetch } from '../safe-fetch.js';
 import { baseUsdcWallet, startSweep, sweepOnce, type SweepDeps } from '../sweep.js';
-import { doorPayer, type DepositFor, type DoorPayer, type ReadContract } from './payer.js';
+import { doorPayer, type DepositFor, type DepositRuling, type DoorPayer, type ReadContract } from './payer.js';
 import { DEPOSIT_TICK_TIMEOUT_MS } from './tick.js';
 
 /** What the payment code reads of the door's records. Every answer is as the records stand at the call. */
@@ -41,6 +41,17 @@ export interface DepositEvent {
   hostId: string;
   channelId: string;
   amount: bigint;
+}
+
+/** What the chain shows as claimed on a channel beyond its booked total, in micro-USDC: booked with this. `upTo` is the channel's total up to which all is booked now. */
+export interface ClaimedEvent {
+  hostId: string;
+  channelId: string;
+  amount: bigint;
+  upTo: bigint;
+  /** Its number and its time (epoch ms) in the key program's log, when it comes from there. */
+  event?: number;
+  at?: number;
 }
 
 /** A referral payout that went out, in micro-USDC. The same `payoutId` twice in a row counts once. */
@@ -67,6 +78,7 @@ export interface KeyEvents {
   depositSigned(e: DepositEvent): void;
   /** A signed deposit can never land any more: no money moved. */
   depositLapsed(e: DepositEvent): void;
+  claimedUnbooked(e: ClaimedEvent): void;
   paid(e: PaidEvent): void;
   held(e: HeldEvent): void;
   released(e: HeldEvent): void;
@@ -88,16 +100,18 @@ export interface PayingSide {
   readonly x402: X402Config;
   readonly schemes: Schemes;
   readonly claims: BatchSettlementChannelManager;
-  /** One round of the channel reaper; nothing while one that was asked for here still runs. Not for use beside `startReaper`. */
-  reap(): Promise<void>;
-  /** One payout run; nothing while one is under way. */
+  /** One round of the channel reaper; nothing while one runs, the timer's or one that was asked for. `only`: of the hosts that are due, just these are withdrawn from. */
+  reap(only?: ReadonlySet<string>): Promise<void>;
+  /** One payout run, after a sweep that is under way; nothing while one runs or waits. */
   payouts(): Promise<void>;
-  /** One sweep, with the payouts before it, as the daily one. Throws when a setting of the sweep is missing or bad. */
+  /** One sweep, with the payouts before it, as the daily one; null while one runs, the timer's or one that was asked for. Throws when a setting of the sweep is missing or bad. */
   sweep(): Promise<`0x${string}` | null>;
   /** The channel reaper, now and every hour. */
   startReaper(): void;
   /** The payouts and the sweep, now and every day, and the operator's referral ops every minute. Throws as `sweep` does. */
   startSweep(): void;
+  /** Only the operator's referral ops, now and every minute: for an owner that is asked for each payout run and sweep. */
+  startOps(): void;
   /** Ends the timers and the claims, at once unless a payout run is under way: then the promise ends after it. charter-core is not stopped here. */
   stop(): Promise<void> | undefined;
 }
@@ -174,10 +188,11 @@ function once<T>(make: () => T): () => T {
 }
 
 /**
- * Everything of the door that pays, from its settings. Nothing is sent and no timer of the door's own payments starts here. No other
+ * Everything of the door that pays, from its settings. `fetch` carries the paid calls to hosts (`hostFetch` when unset). `oneCap`: all
+ * deposits together stay inside the two caps together, whatever the facts say of which host is proven. Nothing is sent and no timer of the door's own payments starts here. No other
  * `PayoutLog` of this folder may be in use from here on: `payoutLog` is the one that is written to.
  */
-export function payingSide(o: { env: NodeJS.ProcessEnv; dataDir: string; key: Hex; facts: DoorFacts; events: KeyEvents; now: () => number }): PayingSide {
+export function payingSide(o: { env: NodeJS.ProcessEnv; dataDir: string; key: Hex; facts: DoorFacts; events: KeyEvents; now: () => number; fetch?: typeof fetch; oneCap?: boolean }): PayingSide {
   const { env, dataDir, key, facts, events, now } = o;
   const funding = doorFunding(env);
   const referralCfg = referralConfig(env);
@@ -185,10 +200,20 @@ export function payingSide(o: { env: NodeJS.ProcessEnv; dataDir: string; key: He
   // What the caps count: deposits not withdrawn and not yet charged by the host (R10). `payer` is built below; this runs later.
   const locked = capitalAtRisk(capital, (hostId) => payer.chargedNow(hostId));
   const largeHosts = new Set(funding.largeHosts);
-  const depositFor = capitalAllocator({
+  const byStanding = capitalAllocator({
     largeHosts,
     registry: { get: facts.host, all: facts.hosts }, locked, probeDeposit: funding.probeDeposit, hostDeposit: funding.hostDeposit, probeCap: funding.probeCap, hostCap: funding.hostCap,
   });
+  const fitsAll = (give: bigint): boolean => !o.oneCap || capital.hostIds().reduce((sum, id) => sum + locked(id), give) <= funding.probeCap + funding.hostCap;
+  const ruling = (hostId: string): DepositRuling | undefined => {
+    const r = byStanding.ruling!(hostId);
+    // With no ruling there is no deposit.
+    return r && 'give' in r.answer && !fitsAll(r.answer.give) ? undefined : r;
+  };
+  const depositFor: DepositFor = Object.assign((hostId: string): bigint | 'over_cap' => {
+    const give = byStanding(hostId);
+    return give !== 'over_cap' && fitsAll(give) ? give : 'over_cap';
+  }, { ruling });
   // charter-core is asked what the door may sign: in shadow its answer is only written down, on, nothing is signed without its yes (docs/ops.md).
   const mode = coreMode(env.CHARTER_CORE);
   // And, by CHARTER_CORE_RANGES, whether a tick keeps one price across attempts: the same program, asked kind 2.
@@ -220,7 +245,7 @@ export function payingSide(o: { env: NodeJS.ProcessEnv; dataDir: string; key: He
     channelDir: env.CHARTER_HOST_CHANNEL_DIR?.trim() || join(dataDir, 'host-channels'),
     depositFor,
     atRisk: locked,
-    fetch: hostFetch,
+    fetch: o.fetch ?? hostFetch,
     onDeposit: (hostId, channelId, amount) => {
       capital.deposited(hostId, amount);
       events.depositSigned({ hostId, channelId, amount });
@@ -230,6 +255,10 @@ export function payingSide(o: { env: NodeJS.ProcessEnv; dataDir: string; key: He
       capital.withdrawn(hostId, amount);
       events.depositLapsed({ hostId, channelId, amount });
       console.log(`charter-door: deposit ${amount} micro-USDC into channel ${channelId} of host ${hostId} lapsed unlanded; released`);
+    },
+    onClaimed: (hostId, channelId, amount, upTo) => {
+      events.claimedUnbooked({ hostId, channelId, amount, upTo });
+      console.error(`charter-door: channel ${channelId} of host ${hostId}: ${amount} micro-USDC booked, as the chain has it`);
     },
     readContract: baseReader(env),
     now,
@@ -243,8 +272,8 @@ export function payingSide(o: { env: NodeJS.ProcessEnv; dataDir: string; key: He
   const reaper: ReaperDeps = {
     registry: { all: facts.hosts }, payer, chain: baseChannelChain(baseRpcUrl(env), key), lastLeaseAt: facts.lastLeaseAt, ticking: facts.ticking,
     // Releasing what is at risk leaves the book equal to what the host charged: nothing counted once channels are empty.
-    capital: { locked, withdrawn: (hostId, amount) => capital.withdrawn(hostId, amount) },
-    now, log: (m) => console.log(`charter-door: ${m}`),
+    capital: { locked, deposited: (hostId) => capital.locked(hostId), withdrawn: (hostId, amount) => capital.withdrawn(hostId, amount) },
+    cameBack: new Map(), now, log: (m) => console.log(`charter-door: ${m}`),
   };
   // The store, as the payout code knows it: read from the facts, written through the events.
   const referralStore: PayoutDeps['store'] = {
@@ -294,9 +323,35 @@ export function payingSide(o: { env: NodeJS.ProcessEnv; dataDir: string; key: He
     };
   });
 
+  // One round of each at a time, the timer's and those that were asked for together.
+  const reap = guardedPass((only?: ReadonlySet<string>) => reapChannels(only ? { ...reaper, only } : reaper));
+  // Payouts and the sweep send from the same wallet, each by the balance it has read, so one waits for the other.
+  let walletTurn: Promise<unknown> = Promise.resolve();
+  const inTurn = <T>(run: () => Promise<T>): Promise<T> => {
+    const mine = walletTurn.then(run);
+    walletTurn = mine.catch(() => undefined);
+    return mine;
+  };
+  let isSweeping = false;
+  const sweep = async (): Promise<`0x${string}` | null> => {
+    if (isSweeping) return null;
+    isSweeping = true;
+    try {
+      return await inTurn(() => sweepOnce(sweeping()));
+    } finally {
+      isSweeping = false;
+    }
+  };
+
   let stopReaper = (): void => {};
   let stopSweep = (): void => {};
   let opsTimer: NodeJS.Timeout | undefined;
+  // An operator's bind, release or resolve takes effect within a minute, not at the next daily run, and never
+  // while a payout run is in flight (the run applies them itself at its start; the first tick after it, the rest).
+  const everyMinute = (): void => {
+    opsTimer = setInterval(() => void payouts.tick(), 60_000);
+    opsTimer.unref();
+  };
   const end = (): void => {
     stopReaper();
     void till().claims.stop();
@@ -324,18 +379,19 @@ export function payingSide(o: { env: NodeJS.ProcessEnv; dataDir: string; key: He
     get claims() {
       return till().claims;
     },
-    reap: guardedPass(() => reapChannels(reaper)),
-    payouts: payouts.run,
-    sweep: () => sweepOnce(sweeping()),
+    reap,
+    payouts: guardedPass(() => inTurn(payouts.run)),
+    sweep,
     startReaper() {
-      stopReaper = startChannelReaper(reaper);
+      stopReaper = startChannelReaper(reaper, () => reap());
     },
     startSweep() {
-      stopSweep = startSweep(sweeping());
-      // An operator's bind, release or resolve takes effect within a minute, not at the next daily run, and never
-      // while a payout run is in flight (the run applies them itself at its start; the first tick after it, the rest).
-      opsTimer = setInterval(() => void payouts.tick(), 60_000);
-      opsTimer.unref();
+      stopSweep = startSweep(sweeping(), undefined, sweep);
+      everyMinute();
+    },
+    startOps() {
+      payouts.tick();
+      everyMinute();
     },
     stop() {
       stopSweep();

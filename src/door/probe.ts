@@ -53,7 +53,8 @@ export async function probeHost(
   try {
     const opened = await api.open(job);
     if (opened.state === 'closed') return fail(opened.closedReason ?? 'boot_failed');
-    await api.tick(opened.leaseId, 0);
+    // The door's own cost, which no ledger has.
+    await api.tick(opened.leaseId, 0).finally(() => api.booked?.(opened.leaseId, 0));
     const until = o.now() + Math.min(offer.intervalSeconds * 1000, PROBE_MAX_WAIT_MS);
     for (;;) {
       const lease = await api.status(opened.leaseId);

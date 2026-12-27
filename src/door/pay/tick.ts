@@ -154,6 +154,8 @@ export function httpHostApi(
   } });
   let spent: Micro = 0n;
   const counted = new Set<string>();
+  /** Per tick that had a cost, what writes it down as booked (`booked`). */
+  const toKeep = new Map<string, () => void>();
 
   /** How long a call may take: the default, capped by its deadline. Too close to the deadline, it is not sent. */
   const budget = (deadline: number | undefined): number => {
@@ -205,20 +207,44 @@ export function httpHostApi(
       return d.queue.run(o.hostId, deadline, async (): Promise<TickResult> => {
         if (counted.has(key)) throw new HostError(409, 'duplicate');
         // The cost is what the channel record moved, whatever the status: a host may settle and still answer 500.
-        const before = await d.payer.charged(o.hostId);
+        // Less what a look at the chain moved meanwhile: that was booked by itself.
+        const charged = (): Promise<Micro> => (d.payer.chargedByTicks ?? d.payer.charged)(o.hostId);
+        const before = await charged();
+        const tick: TickId = { lease: leaseId, index };
+        let ahead: Micro;
+        try {
+          ahead = d.payer.bookedOf?.(o.hostId, tick).ahead ?? 0n;
+        } catch (e) {
+          // The door's own records do not read, or cannot be written: nothing is asked of the host, and it is not to blame.
+          console.error(`charter-door: the booked totals of host ${o.hostId} do not read, so nothing is signed: ${e instanceof Error ? e.message : String(e)}`);
+          throw new NotCheckedError();
+        }
         const settle = async (): Promise<void> => {
-          const moved = (await d.payer.charged(o.hostId)) - before;
+          const moved = (await charged()) - before;
           if (moved > 0n) {
-            spent += moved;
+            // An earlier attempt that was booked in full, and is charged only now, is not booked again.
+            if (moved > ahead) spent += moved - ahead;
             counted.add(key);
           }
+        };
+        /** The price, less what is booked for this tick already. */
+        const inFull = (): Micro => {
+          const booked = d.payer.bookedOf?.(o.hostId, tick).all ?? 0n;
+          return booked < price ? price - booked : 0n;
+        };
+        const spentBefore = spent;
+        /** The tick has ended with its cost. `full`: that is for all that was signed for it, not only for what the host said it charged. */
+        const note = (full: boolean): void => {
+          if (!full && spent === spentBefore) return;
+          const keep = d.payer.noteBooked?.(o.hostId, tick, { cost: spent - spentBefore, full });
+          if (keep) toKeep.set(key, keep);
         };
         let a: Answer;
         depositing = false;
         unanswered = false;
         sent = false;
         checking = undefined;
-        current = { lease: leaseId, index };
+        current = tick;
         try {
           a = await send('POST', `/v1/leases/${leaseId}/ticks`, { index }, paid, deadline, (x) => (clock = x));
           clock = undefined;
@@ -228,29 +254,38 @@ export function httpHostApi(
           if (e instanceof NotCheckedError || (e instanceof SendTimeoutError && checking && !sent)) throw new NotCheckedError();
           if (e instanceof SendTimeoutError) {
             // No answer, so no record of a charge: it may have been paid.
-            spent += price;
+            const cost = inFull();
+            spent += cost;
             counted.add(key);
-            if (depositing) throw new DepositTimeoutError();
+            note(true);
+            throw Object.assign(depositing ? new DepositTimeoutError() : e, { cost });
           } else {
             const was = spent;
+            let full = unanswered;
             await settle();
             // Sent and never answered (the connection dropped): as with a timeout, it may have been paid.
             if (unanswered) {
-              spent += price;
+              spent += inFull();
               counted.add(key);
             }
             // Paid by an earlier attempt, as this one found out: booked now, once, in full. The same for a voucher the host
             // was sent in this call and may still claim, whatever it says it charged, or when a check then gave no yes.
             if (e instanceof TickAlreadyPaidError || e instanceof VoucherKeptError || e instanceof SentUncheckedError) {
-              if (spent < was + price) spent = was + price;
+              const due = inFull();
+              if (spent < was + due) spent = was + due;
               counted.add(key);
+              full = true;
             }
+            note(full);
           }
-          if (e instanceof TickAlreadyPaidError) throw new HostError(402, 'already_paid');
-          if (e instanceof UnexpectedPaymentError) throw new HostError(402, 'unexpected_payment');
+          if (e instanceof TickAlreadyPaidError) throw Object.assign(new HostError(402, 'already_paid'), { cause: e });
+          if (e instanceof UnexpectedPaymentError) throw Object.assign(new HostError(402, 'unexpected_payment'), { cause: e });
           throw e;
         }
         await settle();
+        const r = a.body as Partial<TickResult> | null;
+        // Counted by the host, whatever it said of the charge: the renter pays for it.
+        note(ok(a) && r?.duplicate === false && Number.isSafeInteger(r.paidIntervals) && r.paidIntervals! > index);
         if (!ok(a)) throw hostErrorOf(a);
         return a.body as TickResult;
       }, now);
@@ -269,5 +304,10 @@ export function httpHostApi(
       return Buffer.concat(chunks);
     },
     spent: () => spent,
+    booked(leaseId, index) {
+      const key = `${leaseId}:${index}`;
+      toKeep.get(key)?.();
+      toKeep.delete(key);
+    },
   };
 }

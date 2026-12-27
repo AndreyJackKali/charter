@@ -46,6 +46,8 @@ export interface HostApi {
   wake?(leaseId: string): Promise<Lease>;
   /** Everything paid so far through this API. */
   spent(): Micro;
+  /** The door only: what this tick cost, by `spent`, is in the caller's own books now. Told once the tick has ended, however it did. */
+  booked?(leaseId: string, index: number): void;
 }
 
 export interface OutputPart {
