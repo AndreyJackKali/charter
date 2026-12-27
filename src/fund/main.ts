@@ -8,6 +8,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { join } from 'node:path';
 import { privateKeyToAccount } from 'viem/accounts';
 import { doorClient, usdcBalance, type DoorClient } from './door-client.js';
+import { LOCK_BEAT_MS, takeLock } from '../allow/lock.js';
 import { judge, JUDGE_API_VERSION, JUDGE_TIMEOUT_MS, uncountedJudgeError } from './judge.js';
 import { cycle, DEFAULT_GRANT_HOMES_PER_HOST, DEFAULT_GRANT_MIN_LEASES, GRANT_HOURS, makeJudgeOne, MAX_TICK_MICRO, type CycleDeps } from './paymaster.js';
 import { emptyState, loadState, saveState, type FundState } from './state.js';
@@ -380,6 +381,18 @@ async function run(env: NodeJS.ProcessEnv): Promise<void> {
   const address = privateKeyToAccount(key).address;
   addSecrets(rpcUrl, fundToken, judgeKey, key, key.slice(2));
   mkdirSync(dir, { recursive: true, mode: 0o700 });
+  // One loop per data dir, and before the state is read: a second one (a `docker compose run`, a stray
+  // `node dist/fund/main.js`) stops here.
+  const lock = takeLock(dir, undefined, (m) => console.log(m), { name: 'fund', harm: 'pay the same hour twice', commands: 'stop, stop-all, status' });
+  process.on('exit', () => lock.release());
+  const beat = setInterval(() => {
+    try {
+      lock.beat();
+    } catch (e) {
+      console.error(`loop lock not refreshed: ${errText(e)}`);
+    }
+  }, LOCK_BEAT_MS);
+  beat.unref();
   const state = existsSync(join(dir, 'state.json')) ? loadState(join(dir, 'state.json')) : emptyState();
   // Before anything is paid: a CHARTER_CORE_GRANT ahead of the installed program stops the fund here (docs/ops.md).
   const core = await grantCore(env, dir);
@@ -408,7 +421,15 @@ async function run(env: NodeJS.ProcessEnv): Promise<void> {
   const grantCap = grantHomesPerHost(env);
   await runLoop({
     signal,
-    once: () => runOnce({ dir, state, door, address, balance: () => usdcBalance(address, rpcUrl), now: Date.now, judgeOne, minLeases: grantMinLeases, grantHomesPerHost: grantCap, ...(core ? { core } : {}) }),
+    once: async () => {
+      // A lock taken over by another loop (only after this one stopped beating): this one stops at once.
+      if (!lock.mine()) {
+        console.error(`the loop lock in ${dir} is no longer this process's; stopping so two loops never run`);
+        signal.stopped = true;
+        return;
+      }
+      await runOnce({ dir, state, door, address, balance: () => usdcBalance(address, rpcUrl), now: Date.now, judgeOne, minLeases: grantMinLeases, grantHomesPerHost: grantCap, ...(core ? { core } : {}) });
+    },
     sleep: (ms) => new Promise<void>((r) => {
       const t = setTimeout(r, ms);
       wake = () => {
@@ -417,7 +438,9 @@ async function run(env: NodeJS.ProcessEnv): Promise<void> {
       };
     }),
   });
+  clearInterval(beat);
   core?.stop();
+  lock.release();
   console.log('charter-fund stopped');
 }
 

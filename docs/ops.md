@@ -1095,6 +1095,10 @@ stop lets a paid call of up to 60 s finish). Files under `/root/charter-fund` (u
 - `data/health.json`: `{ at, problems: [{ key, msg, at }] }`, written every cycle. A problem is dropped an
   hour after it was last reported.
 - `data/public.json`: the last pot report sent to the door (address, balance, grants left, open).
+- `data/loop.lock`: the running loop's lock, as the allowance service has one. A second loop on the same data
+  dir (a `docker compose run`, a stray `node dist/fund/main.js` with no arguments) refuses to run and exits.
+  The commands below never take it. A lock left by a crash is taken over by the next start: at once in the
+  same container, after 5 minutes from another one. Remove it by hand only when no loop runs anywhere.
 
 **The loop.** Every 60 seconds: judge one queued pitch, open the oldest approved grant when a home is free and
 the balance covers it, pay each live home its next hour (never further ahead than half an interval), then

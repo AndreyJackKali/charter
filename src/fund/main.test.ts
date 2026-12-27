@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import type { Answer, DoorClient } from './door-client.js';
 import { usdcBalance } from './door-client.js';
@@ -421,4 +423,58 @@ test('one iteration hands charter-core to the cycle', async () => {
   assert.equal(got, core);
   await runOnce({ dir: d, state: emptyState(), door: fakeDoor([]), address: ADDRESS, now: () => T0, judgeOne: async () => {}, balance: async () => 1n, runCycle: async (c) => { got = c.core; } });
   assert.equal(got, undefined);
+});
+
+/** Starts the fund as its container does, on a state file that stops it at boot, so it never calls anything. */
+function startFund(d: string, args: string[] = []) {
+  const secrets = dir();
+  const secret = (name: string, text: string) => (writeFileSync(join(secrets, name), text), join(secrets, name));
+  const r = spawnSync(process.execPath, ['--import', 'tsx', fileURLToPath(new URL('./main.ts', import.meta.url)), ...args], {
+    encoding: 'utf8',
+    timeout: 60_000,
+    env: {
+      PATH: process.env.PATH,
+      CHARTER_FUND_DATA_DIR: d,
+      CHARTER_FUND_DOOR_URL: 'http://127.0.0.1:1',
+      CHARTER_FUND_KEY_FILE: secret('key', `0x${'1'.repeat(64)}`),
+      CHARTER_FUND_TOKEN_FILE: secret('token', 'token'),
+      CHARTER_JUDGE_KEY_FILE: secret('judge', 'judge'),
+      CHARTER_FUND_RPC_URL_FILE: secret('rpc', 'http://127.0.0.1:1'),
+    },
+  });
+  return { status: r.status, text: r.stdout + r.stderr };
+}
+
+test('a second fund loop on the same data dir does not run, and never reads the state', () => {
+  const d = dir();
+  writeFileSync(join(d, 'state.json'), '{nope');
+  // This test's own process stands for the loop that runs.
+  const held = JSON.stringify({ pid: process.pid, host: hostname(), nonce: 'other', at: Date.now() });
+  writeFileSync(join(d, 'loop.lock'), held);
+  const r = startFund(d);
+  assert.equal(r.status, 1, r.text);
+  assert.match(r.text, /another fund loop holds .*loop\.lock/);
+  assert.doesNotMatch(r.text, /state\.json/);
+  assert.equal(readFileSync(join(d, 'loop.lock'), 'utf8'), held);
+});
+
+test('a fund that ends at boot leaves no lock, and one left by a crash is taken over', () => {
+  const d = dir();
+  writeFileSync(join(d, 'state.json'), '{nope');
+  // No process has this pid: it is above what Linux and macOS give out.
+  writeFileSync(join(d, 'loop.lock'), JSON.stringify({ pid: 2 ** 30, host: hostname(), nonce: 'gone', at: Date.now() }));
+  const r = startFund(d);
+  assert.equal(r.status, 1, r.text);
+  assert.match(r.text, /taking over a stale loop lock/);
+  assert.match(r.text, /state\.json/);
+  assert.equal(existsSync(join(d, 'loop.lock')), false);
+});
+
+test('the commands work while a loop holds the lock', () => {
+  const d = dir();
+  saveState(join(d, 'state.json'), emptyState());
+  writeFileSync(join(d, 'loop.lock'), JSON.stringify({ pid: process.pid, host: hostname(), nonce: 'other', at: Date.now() }));
+  assert.equal(startFund(d, ['stop-all']).status, 0);
+  assert.equal(readStops(d).stopAll, true);
+  assert.equal(startFund(d, ['status']).status, 0);
 });
