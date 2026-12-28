@@ -1,6 +1,7 @@
 import type { Sources } from './sources.js';
 import { totalHoursPaid, type SocialEvent } from './events.js';
 import type { Optins } from './files.js';
+import { BOUNTY_MARK, bountyFacts, openLine, type LiveBounties } from './bounties.js';
 import { JOB_IMAGES } from '../images.js';
 import { leaseLive } from '../door/residents.js';
 
@@ -100,7 +101,7 @@ export function outsideLeaseOrdinal(src: Sources, excluded: ReadonlySet<string>,
  * every outside-facing total: leases running and hours paid. Grant leases count as outside tenants for leases running
  * (even when the fund pays) but never for hours paid by outside renters.
  */
-export function buildFactSheet(input: { event?: SocialEvent; src: Sources; offers: OfferLite[]; factsMd: string; optins: Optins; siteUrl: string; now: number; excludePayers: ReadonlySet<string>; floors?: PublicFloors }): FactSheet {
+export function buildFactSheet(input: { event?: SocialEvent; src: Sources; offers: OfferLite[]; factsMd: string; optins: Optins; siteUrl: string; now: number; excludePayers: ReadonlySet<string>; floors?: PublicFloors; bounties?: LiveBounties }): FactSheet {
   const { event, src, offers, factsMd, optins, siteUrl, now } = input;
   const floors = input.floors ?? PUBLIC_FLOORS;
   const facts: Fact[] = [];
@@ -135,8 +136,10 @@ export function buildFactSheet(input: { event?: SocialEvent; src: Sources; offer
   facts.push({ id: 'site', text: `Site: ${siteUrl}` });
 
   factsMd.split('\n').forEach((line, i) => {
-    const t = line.trim();
+    const mark = line.trim() === BOUNTY_MARK;
+    const t = mark ? openLine(input.bounties, siteUrl, now) : line.trim();
     if (t) facts.push({ id: `facts.md:${i + 1}`, text: t });
+    if (mark) facts.push(...bountyFacts(input.bounties, siteUrl, now));
   });
 
   if (event) {

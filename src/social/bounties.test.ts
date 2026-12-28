@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bountyFacts, bountyPost, canStart, parseBounties } from './bounties.js';
+import { BOUNTY_MARK, bountyFacts, bountyPost, canStart, parseBounties } from './bounties.js';
+import { buildFactSheet } from './facts.js';
 
 const DAY = 86_400_000;
 const CLOSE = Date.UTC(2027, 0, 14, 22, 32);
@@ -53,4 +54,17 @@ test('a list or an entry that does not read is an error, never "taken"', () => {
   assert.throws(() => parseBounties([]), /not a bounty list/);
   assert.throws(() => live({ id: 'a' }), /does not read/);
   assert.throws(() => live(weekly({ recurring: {} })), /recurring/);
+});
+
+test('the facts.md mark stands for the bounties open now, and for nothing when there are none', () => {
+  const sheet = (bounties?: ReturnType<typeof live>, factsMd = `A.\n${BOUNTY_MARK}\nB.`) =>
+    buildFactSheet({ src: { leases: [], grants: [], hosts: [], tickTxs: [], optinCodes: [] }, offers: [], factsMd, optins: { renters: {}, grants: {}, hosts: {} }, siteUrl: 's', now: NOW, excludePayers: new Set(), bounties }).facts;
+  const open = sheet(live(one('a'), one('b', { status: 'taken' }), weekly()));
+  assert.match(open.find((f) => f.id === 'facts.md:2')!.text, /Open now: T a \(4 USDC\); T weekly-fault \(3 USDC a week\)\. The list is at s\/bounties/);
+  assert.match(open.find((f) => f.id === 'live:bounty:b')!.text, /taken and paid/);
+  for (const none of [sheet(live(one('a', { status: 'closed' }))), sheet(undefined)]) {
+    assert.equal(none.some((f) => f.id === 'facts.md:2' || f.text.includes('{{')), false);
+    assert.ok(none.some((f) => f.id === 'live:bounties') && none.some((f) => f.id === 'facts.md:3'));
+  }
+  assert.equal(sheet(live(one('a')), 'A.').some((f) => f.id.startsWith('live:')), false, 'no mark, nothing said');
 });

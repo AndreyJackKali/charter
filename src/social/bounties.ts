@@ -1,8 +1,8 @@
-import type { Fact } from '../social/facts.js';
+import type { Fact } from './facts.js';
 
 /**
- * Charter's bounties as the door lists them now, so nothing the resident says about them is kept by hand:
- * facts for its replies and posts, and a check of an approved post that names them.
+ * Charter's bounties as the door lists them now, so nothing the X account or the resident says about them is kept by
+ * hand: facts for their replies and posts, and a check of an approved post that names them.
  */
 
 const HOUR_MS = 3_600_000;
@@ -83,6 +83,18 @@ function factText(b: LiveBounty, all: LiveBounties, now: number): string {
     return `${name} has no place left this week.${next !== undefined && next > now ? ` The next week starts on ${day(next)}.` : ''}`;
   }
   return b.status === 'not_open' ? `${name} is not open yet.` : `${name} is closed.`;
+}
+
+/** A facts.md line that is only this stands for the bounties open now. */
+export const BOUNTY_MARK = '{{bounties}}';
+export const hasBountyMark = (factsMd: string): boolean => factsMd.split('\n').some((l) => l.trim() === BOUNTY_MARK);
+
+/** The one line the mark stands for, or undefined when none can be started or the door did not answer. */
+export function openLine(all: LiveBounties | undefined, siteUrl: string, now: number): string | undefined {
+  const open = all?.list.filter((b) => canStart(b, all, now)) ?? [];
+  if (!open.length) return undefined;
+  const names = open.map((b) => `${b.title} (${money(b.pay)} USDC${b.weekly ? ' a week' : ''})`).join('; ');
+  return `Charter pays bounties: small tasks done from a Charter home, paid from Charter's grant fund after a person checks the proof. Open now: ${names}. The list is at ${siteUrl}/bounties`;
 }
 
 /** One fact per bounty. Undefined (the door did not answer) says only where the list is, never a guess. */

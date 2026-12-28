@@ -7,7 +7,7 @@ import { DEFAULT_BANNED } from '../social/files.js';
 import type { Model } from '../social/model.js';
 import { StateStore } from '../social/state.js';
 import { MoltbookError, type MbComment, type MbPost } from './moltbook.js';
-import { approvedPosts, disclosure, liveFacts, OUTSIDE_JUDGE, OUTSIDE_MAX_DAY, outsideGate, proactiveTick, splitPost, TOPICS, type ProactiveDeps } from './proactive.js';
+import { approvedPosts, disclosure, draftCommand, liveFacts, OUTSIDE_JUDGE, OUTSIDE_MAX_DAY, outsideGate, proactiveTick, splitPost, TOPICS, type ProactiveDeps } from './proactive.js';
 import { ResidentStore } from './store.js';
 import { residentTick } from './tick.js';
 
@@ -272,4 +272,15 @@ test('approved-posts.json with bounties that are not a list of ids is refused', 
   const dir = mkdtempSync(join(tmpdir(), 'appr-'));
   writeFileSync(join(dir, 'approved-posts.json'), JSON.stringify([{ topic: 'x', title: 'T', text: 'B', bounties: 'watch-door' }]));
   assert.throws(() => approvedPosts(dir), /bounties/);
+});
+
+test('with the door down, the approved preview still shows the drafts that need no bounty list', async () => {
+  const r = rig({ approved: [
+    { topic: 'future', title: 'Future', text: 'F', bounties: ['x'], notBefore: new Date(TUE + 3 * DAY).toISOString() },
+    { topic: 'ready', title: 'Ready', text: 'R' },
+  ] });
+  r.deps.bounties = async () => { throw new Error('door down'); };
+  const out: string[] = [];
+  await draftCommand(r.deps, ['approved'], (line) => out.push(line));
+  assert.match(out.join('\n'), /future waits until[^]*## future waits: the bounty list cannot be read[^]*## ready\nReady/);
 });

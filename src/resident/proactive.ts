@@ -7,7 +7,7 @@ import { countAttempt, hasLink, hourlyAlertDue, MAX_ATTEMPTS, tell } from '../so
 import { preFilter } from '../social/replies.js';
 import { StateStore, type LogRow } from '../social/state.js';
 import { MoltbookChallengeMissingError, MoltbookError, type MbPost, type MbPosted } from './moltbook.js';
-import { bountyFacts, bountyPost, type LiveBounties } from './bounties.js';
+import { bountyFacts, bountyPost, type LiveBounties } from '../social/bounties.js';
 import type { ResidentConfig } from './config.js';
 import { commentUrl, halt, REMOVED_HALT, RESIDENT_CHANNEL, scrubber, secretsOf, VERIFY_HALT, type ResidentDeps } from './replies.js';
 import { ResidentStore, type ResidentState } from './store.js';
@@ -556,7 +556,14 @@ export async function draftCommand(base: Omit<ProactiveDeps, 'kill' | 'store' | 
   }
   if (args[0] === 'approved') {
     for (const p of approvedPosts(base.cfg.configDir)) {
-      const r = p.bounties && base.bounties ? bountyPost(p, p.bounties, await base.bounties(), base.cfg.siteUrl, base.now()) : { ...p, rewritten: false };
+      if (!approvedDue(p, base.now())) out(`(${p.topic} waits until ${p.notBefore}; this is how it would read now)`);
+      // One entry the door cannot answer for must not hide the ones after it.
+      const list = p.bounties ? await base.bounties?.().catch(() => undefined) : undefined;
+      if (p.bounties && !list) {
+        out(`## ${p.topic} waits: the bounty list cannot be read\n`);
+        continue;
+      }
+      const r = p.bounties && list ? bountyPost(p, p.bounties, list, base.cfg.siteUrl, base.now()) : { ...p, rewritten: false };
       out(r ? `## ${p.topic}${r.rewritten ? ' (rewritten from the live bounty list)' : ''}\n${r.title}\n\n${r.text}\n` : `## ${p.topic} dropped: no bounty can be started now\n`);
     }
     return;

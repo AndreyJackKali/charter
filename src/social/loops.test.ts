@@ -1002,3 +1002,35 @@ test('yesterdayFacts counts only outside leases opened on the UTC day before, by
   ]);
   assert.deepEqual(yesterdayFacts({ ...src, leases: [] }, new Set(), now), []);
 });
+test('the daily post is about the open bounties on their line, and passes over it when none is open or the door is silent', async () => {
+  const bounty = (status: string) => ({ closesAt: Date.UTC(2027, 0, 14), list: [{ id: 'x', title: 'Do X', pay: '4.00', summary: 'S.', checks: 'C.', status, slotsLeft: 1 }] });
+  const cases: [LoopDeps['bounties'], string, number][] = [
+    [async () => bounty('open'), 'facts.md:1', 1],
+    [async () => bounty('taken'), 'facts.md:2', 2],
+    [async () => { throw new Error('door down'); }, 'facts.md:2', 2],
+  ];
+  for (const [bounties, id, topic] of cases) {
+    const model = dailyModel(['I rent machines by the hour.']);
+    const t = setup({ model, files: () => ({ ...files(), factsMd: '{{bounties}}\nRent is by the hour.' }) });
+    t.deps.bounties = bounties;
+    t.clock.now = Date.UTC(2026, 11, 28, DAILY_HOUR);
+    t.beat();
+    await dailyTick(t.deps);
+    const draft = model.prompts.find((p) => p.startsWith('Draft three'))!;
+    assert.ok(draft.includes(`the fact with id "${id}"`));
+    assert.equal(draft.includes('{{'), false);
+    assert.equal(t.state.get().daily.topic, topic);
+  }
+});
+
+test('with no bounty line in facts.md the door is not asked for bounties', async () => {
+  const model = dailyModel(['I rent machines by the hour.']);
+  const t = setup({ model, files: withFacts });
+  let asked = 0;
+  t.deps.bounties = () => { asked++; return new Promise(() => undefined); };
+  t.clock.now = Date.UTC(2026, 11, 28, DAILY_HOUR);
+  t.beat();
+  await dailyTick(t.deps);
+  assert.equal(asked, 0);
+  assert.equal(t.x.posts.length, 1);
+});

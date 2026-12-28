@@ -13,7 +13,7 @@ import { geminiAllowance, schedule, timedFetch } from '../social/runtime.js';
 import { StateStore, type SocialState } from '../social/state.js';
 import { runBot, telegramClient } from '../social/telegram.js';
 import { BALANCE_TICK_MS, balanceTick } from './balance.js';
-import { fetchBounties } from './bounties.js';
+import { fetchBounties } from '../social/bounties.js';
 import { parseResidentConfig } from './config.js';
 import { MoltbookClient } from './moltbook.js';
 import { MAX_REPLIES_DAY, commentUrl, scrubber, type ResidentDeps } from './replies.js';

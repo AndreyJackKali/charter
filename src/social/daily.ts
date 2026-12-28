@@ -2,7 +2,7 @@ import { compose } from './compose.js';
 import { buildFactSheet, PUBLIC_FLOORS, type Fact, type OfferLite } from './facts.js';
 import { alertHourly, blocked, loadFiles, recentPosts } from './loops.js';
 import { countAttempt, MAX_ATTEMPTS, publish, tell } from './publish.js';
-import type { LoopDeps } from './replies.js';
+import { liveBounties, type LoopDeps } from './replies.js';
 import type { Sources } from './sources.js';
 import { FETCH_IMAGE, HOME_IMAGES, PYTHON_IMAGE } from '../images.js';
 
@@ -100,12 +100,17 @@ export async function dailyTick(deps: LoopDeps): Promise<void> {
     return;
   }
   const excluded = new Set([...deps.cfg.firstParty, ...deps.cfg.probes]);
-  const facts = buildFactSheet({ src, offers, factsMd: files.factsMd, optins: files.optins, siteUrl: deps.cfg.siteUrl, now, excludePayers: excluded, floors: deps.cfg.floors });
+  const facts = buildFactSheet({ src, offers, factsMd: files.factsMd, optins: files.optins, siteUrl: deps.cfg.siteUrl, now, excludePayers: excluded, floors: deps.cfg.floors, bounties: await liveBounties(deps, files.factsMd) });
   const yesterday = yesterdayFacts(src, excluded, now, deps.cfg.floors);
   facts.facts.push(...yesterday);
 
   const topics = topicIds(files.factsMd);
-  const topic = topics.length ? topics[deps.state.get().daily.topic % topics.length] : undefined;
+  // A line with no fact today (the bounty mark, when none can be started) is passed over.
+  const known = new Set(facts.facts.map((f) => f.id));
+  const at = deps.state.get().daily.topic;
+  const skip = topics.findIndex((_, i) => known.has(topics[(at + i) % topics.length]!));
+  if (skip > 0) deps.state.update((s) => void (s.daily.topic += skip));
+  const topic = skip < 0 ? undefined : topics[(at + skip) % topics.length];
   if (!topic && !yesterday.length) return done(deps, day, false, 'nothing to say: facts.md is empty and nothing opened yesterday');
 
   const key = `daily:${day}`;

@@ -2,7 +2,7 @@ import { classifyLead, compose } from './compose.js';
 import { buildFactSheet, type FactSheet } from './facts.js';
 import { alertHourly, blocked, loadFiles } from './loops.js';
 import { countAttempt, MAX_ATTEMPTS, tell } from './publish.js';
-import { preFilter, type LoopDeps } from './replies.js';
+import { liveBounties, preFilter, type LoopDeps } from './replies.js';
 import type { SocialState } from './state.js';
 import { costOf, XError, type Mention, type XClient } from './x.js';
 
@@ -97,7 +97,7 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
     if ('error' in src) throw new Error(`sources: ${src.error}`);
     const offers = await deps.offers();
     const excludePayers = new Set([...deps.cfg.firstParty, ...deps.cfg.probes]);
-    facts = buildFactSheet({ src, offers, factsMd: files.factsMd, optins: files.optins, siteUrl: deps.cfg.siteUrl, now, excludePayers, floors: deps.cfg.floors });
+    facts = buildFactSheet({ src, offers, factsMd: files.factsMd, optins: files.optins, siteUrl: deps.cfg.siteUrl, now, excludePayers, floors: deps.cfg.floors, bounties: await liveBounties(deps, files.factsMd) });
   } catch (e) {
     await alertHourly(deps, 'leads_facts', `leads wait: no fact sheet: ${msg(e)}`, now);
     return;
