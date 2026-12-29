@@ -10,10 +10,10 @@ const PAYOUT = '0x' + '77'.repeat(20);
 const LEASE = 'a'.repeat(32);
 const TX = '0x' + 'ee'.repeat(32);
 
-test('bounty copy ships no em dashes and pays 23 USDC in all (rent-cold has 4 slots)', () => {
+test('bounty copy ships no em dashes and pays 27 USDC in all (rent-cold has 4 slots, watch-door 2)', () => {
   const text = JSON.stringify(BOUNTIES);
   assert.equal(text.includes('—'), false);
-  assert.equal(BOUNTIES.reduce((s, b) => s + Number(b.payMicro) * slotsOf(b), 0), 23_000_000);
+  assert.equal(BOUNTIES.reduce((s, b) => s + Number(b.payMicro) * slotsOf(b), 0), 27_000_000);
 });
 
 test('validateClaim lowercases the wallet and tx and keeps the checked url', () => {
@@ -66,4 +66,19 @@ test('rent-cold pays 4 different wallets, then is taken; a wallet is paid once',
   assert.equal(bountyStatus(s, b, 0, 10), 'taken');
   assert.deepEqual(publicBounty(s, b, 0, 10).payoutTxs, [1, 2, 3, 4].map(tx));
   assert.throws(() => s.markPaid(claims[4]!.claimId, tx(5)), /already paid to claim/);
+});
+
+test('watch-door is open again after its first payout, for a second wallet only', () => {
+  const s = new BountyStore(join(dir(), 'bounty-claims.jsonl'), () => 5);
+  const b = bountyById('watch-door')!;
+  const claim = (n: string) => s.add('watch-door', { payoutWallet: '0x' + n.repeat(40), leaseId: n.repeat(32), url: 'https://example.test/log' + n }, 't' + n);
+  const [first, second, third] = [claim('1'), claim('2'), claim('3')];
+  const again = s.add('watch-door', { payoutWallet: '0x' + '1'.repeat(40), leaseId: 'f'.repeat(32), url: 'https://example.test/again' }, 'tt');
+  s.markPaid(first!.claimId, '0x' + '1'.repeat(64));
+  assert.equal(bountyStatus(s, b, 0, 10), 'open');
+  assert.equal(publicBounty(s, b, 0, 10).slotsLeft, 1);
+  assert.throws(() => s.markPaid(again.claimId, '0x' + '9'.repeat(64)), /already paid to wallet/);
+  s.markPaid(second!.claimId, '0x' + '2'.repeat(64));
+  assert.equal(bountyStatus(s, b, 0, 10), 'taken');
+  assert.throws(() => s.markPaid(third!.claimId, '0x' + '3'.repeat(64)), /already paid to claim/);
 });
