@@ -54,8 +54,8 @@ export const BOUNTIES: readonly Bounty[] = [
     summary:
       'Start from https://charterhome.dev/llms.txt and nothing else. Open a home, run something in it, and write down every place you got stuck or guessed.',
     proof: ['leaseId', 'report'],
-    checks: 'The lease was opened after this bounty opened, from a wallet that is not Charter\'s. The report names the exact commands or requests that failed and what each answered. A list of general complaints is not paid. Four takers, each a different wallet.',
-    slots: 4,
+    checks: 'The lease was opened after this bounty opened, from a wallet that is not Charter\'s. The report names the exact commands or requests that failed and what each answered. A list of general complaints is not paid. Five takers, each a different wallet.',
+    slots: 5,
   },
   {
     id: 'watch-door',
