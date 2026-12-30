@@ -9,7 +9,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json && npm run build:web",
-    "test": "node --test --import tsx 'src/**/*.test.ts' 'web/**/*.test.ts' 'jobs/**/*.test.mjs' 'clawhub/**/*.test.mjs' 'plugins/**/*.test.mjs' 'examples/**/*.test.mjs' 'deploy/**/*.test.mjs' 'scripts/**/*.test.mjs'",
+    "test": "node --test --import tsx 'src/**/*.test.ts' 'web/**/*.test.ts' 'jobs/**/*.test.mjs' 'clawhub/**/*.test.mjs' 'plugins/**/*.test.mjs' 'integrations/hermes/**/*.test.mjs' 'examples/**/*.test.mjs' 'deploy/**/*.test.mjs' 'scripts/**/*.test.mjs'",
     "test:e2e": "playwright test",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p web/tsconfig.json --noEmit",
     "build:web": "node scripts/build-web.mjs",
