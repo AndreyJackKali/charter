@@ -398,7 +398,7 @@ const way = (a: { host?: unknown; port?: unknown; user?: unknown }) => ({ host: 
 function httpAccess(h: { url?: unknown; port?: unknown; static?: unknown } | null | undefined): LeaseView['http'] {
   if (typeof h?.url !== 'string' || !h.url.startsWith('https://')) return undefined;
   const name = h.url.slice('https://'.length);
-  if (!HOSTNAME.test(name) || !name.includes('.') || name.toLowerCase().endsWith('.anyone')) return undefined;
+  if (!HOSTNAME.test(name) || !name.includes('.') || name.toLowerCase().endsWith('.anyone') || !(IPV4.test(name) ? isPublicIPv4(name) : isPublicHostname(name))) return undefined;
   return { url: h.url, port: typeof h.port === 'number' && Number.isInteger(h.port) && h.port >= 1 && h.port <= 65535 ? h.port : 8080, ...(h.static === true ? { static: true as const } : {}) };
 }
 

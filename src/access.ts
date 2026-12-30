@@ -96,7 +96,7 @@ export function extraAccess(a: HomeAccess): Pick<HomeAccess, 'onion' | 'http'> {
   const url = a.http?.url;
   if (typeof url === 'string' && url.startsWith('https://')) {
     const name = url.slice('https://'.length);
-    if (HOSTNAME.test(name) && name.includes('.') && !name.toLowerCase().endsWith('.anyone')) {
+    if (HOSTNAME.test(name) && name.includes('.') && !name.toLowerCase().endsWith('.anyone') && (IPV4.test(name) ? isPublicIPv4(name) : isPublicHostname(name))) {
       const port = a.http?.port;
       out.http = { url, port: typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 8080, ...(a.http?.static === true ? { static: true as const } : {}) };
     }
