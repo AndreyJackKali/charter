@@ -16,7 +16,7 @@ import { tickLeadMs } from './lease.js';
 import { asleep, parseSleep, type SleepRequest } from './sleep.js';
 import { checkJob, getFile, homeProblem, putFile, runCommand, startJob, type HomeAt, type HomeSsh, type JobResult, type UseOpts } from './home-ssh.js';
 import { publishIo, publishSite, SITE_DIR, type Published, type PublishTarget } from './publish.js';
-import { ONION, extraAccess, sshLine, validAccess } from './access.js';
+import { ONION, cleanAccess, extraAccess, sshLine, validAccess } from './access.js';
 
 export { sshLine };
 import { DoorOfferMovedError, doorHostApi, leaseOfferOf, type DoorOffer } from './tenant/door-host-api.js';
@@ -506,7 +506,7 @@ async function statusCommand(rest: string[], env: Env, d: CliDeps): Promise<numb
   const c = await d.client({ doorUrl: doorUrl(values.door, env), maxTickMicro: maxTick(env) });
   const { lease, offer, stopped } = (await read(c, leasePath(positionals[0]!))) as { lease: Lease; offer?: DoorOffer; stopped?: boolean };
   if (values.json) {
-    const access = validAccess(lease.access);
+    const access = cleanAccess(lease.access);
     d.out(
       JSON.stringify({
         leaseId: lease.id,
