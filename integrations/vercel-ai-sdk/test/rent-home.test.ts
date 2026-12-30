@@ -330,3 +330,10 @@ test('usage errors exit 2 before charter-mcp starts', async () => {
   assert.equal(priv.code, 2);
   assert.match(priv.err, /must be a \.pub file/);
 });
+
+test('refuses before any paid call when an affordable home offer bills shorter than an hour (#3864)', async () => {
+  const r = await run({ scenario: 'half-hour' });
+  assert.equal(r.code, 1);
+  assert.match(r.err, /1800s.*under 3600s/);
+  assert.deepEqual(paidCalls(r), []);
+});

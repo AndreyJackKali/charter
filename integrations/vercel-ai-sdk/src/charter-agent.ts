@@ -130,9 +130,10 @@ export function readToolResult(result: object): ToolText {
   return { refused, text, json };
 }
 
-interface HomeOffer {
+export interface HomeOffer {
   offerId: string;
   micro: bigint;
+  intervalSeconds: number;
 }
 
 /** Home offers charter-mcp could rent: runs charter-home, has a home, a free slot, a funded host. */
@@ -144,7 +145,8 @@ export function homeOffers(offersJson: any): HomeOffer[] {
     if (!o.home || o.home.free === 0) continue;
     if (o.record?.funding === 'waiting') continue;
     if (typeof o.usdcPerInterval !== 'string' || !USDC.test(o.usdcPerInterval)) continue;
-    out.push({ offerId: String(o.offerId), micro: usdcToMicro(o.usdcPerInterval) });
+    const intervalSeconds = typeof o.intervalSeconds === 'number' && Number.isSafeInteger(o.intervalSeconds) && o.intervalSeconds > 0 ? o.intervalSeconds : 0;
+    out.push({ offerId: String(o.offerId), micro: usdcToMicro(o.usdcPerInterval), intervalSeconds });
   }
   return out;
 }
@@ -177,6 +179,10 @@ export async function runCharterAgent(opts: AgentOptions): Promise<RentResult | 
     if (affordable.length === 0) {
       const cheapest = homes.reduce((a, b) => (b.micro < a.micro ? b : a));
       throw new Refusal(`the cheapest home costs ${microToUsdc(cheapest.micro)} USDC per interval, over this example's cap of ${microToUsdc(MAX_TICK_MICRO)}; nothing was paid`);
+    }
+    const subHour = affordable.find((h) => h.intervalSeconds < 3600);
+    if (subHour) {
+      throw new Refusal(`home offer ${subHour.offerId} bills every ${subHour.intervalSeconds}s (under 3600s), so its tick price cannot pass the ${microToUsdc(MAX_TICK_MICRO)} USDC per-hour cap; nothing was paid`);
     }
     // charter-mcp picks the host, within the cap passed to it; plan for the dearest one it could pick.
     const plan = affordable.reduce((a, b) => (b.micro > a.micro ? b : a));

@@ -30,7 +30,7 @@ server.registerTool('charter_offers', { description: 'Free. The machines for ren
   record('charter_offers', {});
   if (scenario === 'offers-refused') return fail('GET /v1/offers answered 503');
   return text({
-    offers: [{ offerId: 'fake:hel1-1', usdcPerInterval: price, intervalSeconds: 3600, images: ['charter-job-python', 'charter-home'], home: { diskGiB: 10, slots: 6, free: 4, tested: true }, record: { probesPassed: 10 } }],
+    offers: [{ offerId: 'fake:hel1-1', usdcPerInterval: price, intervalSeconds: scenario === 'half-hour' ? 1800 : 3600, images: ['charter-job-python', 'charter-home'], home: { diskGiB: 10, slots: 6, free: 4, tested: true }, record: { probesPassed: 10 } }],
     maxUsdcPerHour: process.env.CHARTER_MAX_USDC_PER_HOUR ?? '0.02',
     maxUsdcPerDay: '0.5',
     spentTodayUsdc: '0',
