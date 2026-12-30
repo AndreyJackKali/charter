@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { accountOf, Refused, tangled, UPSTREAM } from './tangled-pr.mjs';
 
@@ -38,15 +42,17 @@ function world({ forks = [{ did: FORK, owner: account.did }], state = 'open', pu
     if (method === refuse) return Response.json({ error: 'Forbidden' }, { status: 403 });
     return Response.json(answers[method](url));
   };
-  const git = (command) =>
-    ({
+  const git = (command, ...args) => {
+    if (command === 'diff' && typeof files === 'function') return files(...args);
+    return {
       branch,
       'rev-parse': HEAD,
       'ls-remote': pushed ? `${pushed}\trefs/heads/${branch}` : '',
       fetch: '',
       'merge-base': BASE,
       diff: files,
-    })[command];
+    }[command];
+  };
   return { api: tangled({ fetcher, git, account }), writes, sentPasswordTo };
 }
 
@@ -88,6 +94,27 @@ for (const [name, setup, title, text, pattern] of [
     await assert.rejects(api.open(title, text), refusal(pattern));
     assert.deepEqual(writes, []);
   });
+
+test('open and update refuse a workflow renamed out of .github', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'tangled-rename-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  mkdirSync(join(dir, '.github/workflows'), { recursive: true });
+  writeFileSync(join(dir, '.github/workflows/ci.yml'), 'name: CI\n');
+  git('add', '-f', '.github/workflows/ci.yml');
+  const before = git('write-tree');
+  git('mv', '.github/workflows/ci.yml', 'ci.yml');
+  const after = git('write-tree');
+
+  // Use the script's diff options against real trees, with rename detection enabled.
+  const files = (...args) => git('-c', 'diff.renames=true', 'diff', ...args.slice(0, -2), before, after);
+  const { api, writes } = world({ files });
+  const workflow = refusal(/\.github\/workflows\/ci\.yml/);
+  await assert.rejects(api.open('move workflow', body), workflow);
+  await assert.rejects(api.update('7'), workflow);
+  assert.deepEqual(writes, []);
+});
 
 test('a refused round names the pull request to update', async () => {
   const { api } = world({ refuse: 'org.tangled.review.submitPatch' });
