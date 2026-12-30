@@ -20,11 +20,15 @@ export function downgradeForRedirect(status, method) {
   return false;
 }
 
+// Fetch's request-body headers, plus the length of the discarded body.
+const bodyHeaders = new Set(['content-encoding', 'content-language', 'content-location', 'content-type', 'content-length']);
+
 /** A GET hop carries no body, so its content headers go with it. */
 export function stripContentHeaders(headers) {
   const out = { ...headers };
-  delete out['content-length'];
-  delete out['content-type'];
+  for (const name of Object.keys(out)) {
+    if (bodyHeaders.has(name.toLowerCase())) delete out[name];
+  }
   return out;
 }
 

@@ -42,6 +42,19 @@ test('stripContentHeaders drops the body headers and keeps the rest', () => {
   assert.deepEqual(headers, { 'content-length': '11', 'content-type': 'application/json', accept: '*/*' });
 });
 
+test('a redirect to GET drops metadata for the discarded body regardless of header case', () => {
+  const keep = { 'accept-encoding': 'gzip', 'accept-language': 'en', 'x-content-id': '42' };
+  const headers = Object.freeze({
+    ...keep,
+    'Content-Length': '120',
+    'Content-Type': 'text/plain',
+    'content-encoding': 'gzip',
+    'content-language': 'fr',
+    'Content-Location': '/draft',
+  });
+  assert.deepEqual(stripContentHeaders(headers), keep);
+});
+
 test('a cross-origin hop drops Authorization and Cookie, a same-origin hop keeps them', () => {
   const headers = { authorization: 'Bearer t', cookie: 's=1', host: 'api.example', accept: '*/*', 'content-type': 'application/json' };
   assert.deepEqual(
